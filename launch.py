@@ -64,7 +64,7 @@ def main():
         "--password", default=os.getenv("FLUXXEN_PASSWORD"),
         help="ask for this password, with the user name fluxxen (or set FLUXXEN_PASSWORD, which keeps it out of sight)",
     )
-    parser.add_argument("--models-dir", type=Path, help="folder for downloaded models (default: Hugging Face's own)")
+    parser.add_argument("--models-dir", type=Path, help="folder for models and LoRAs, such as the one Forge uses (default: models)")
     parser.add_argument("--dry-run", action="store_true", help="placeholder images, no GPU or downloads")
     args = parser.parse_args()
 
@@ -76,7 +76,7 @@ def main():
         os.environ["FLUXXEN_DRY_RUN"] = "1"
 
     if args.models_dir:
-        os.environ["HF_HUB_CACHE"] = str(args.models_dir.expanduser().resolve())
+        os.environ["FLUXXEN_MODELS_DIR"] = str(args.models_dir.expanduser().resolve())
     read_token()
     save_memory()
 

@@ -10,7 +10,8 @@ __pycache__/
 # GENERATED IMAGES
 /outputs/
 
-# YOUR OWN LORAS
+# MODELS AND LORAS
+/models/
 /loras/
 
 # YOUR HUGGING FACE TOKEN

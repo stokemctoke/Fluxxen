@@ -9,7 +9,8 @@ from pathlib import Path
 from . import downloads
 from .models import LORA_BASES
 
-FOLDER = Path(__file__).parent.parent / "loras"
+# Your own files. Those from Hugging Face go in a folder of their own inside the first, as owner/name.
+FOLDERS = (downloads.MODELS_DIR / downloads.LORAS, Path(__file__).parent.parent / "loras")
 MAX_LORAS = 3
 MAX_WEIGHT = 2.0
 MAX_BYTES = 3e9
@@ -24,7 +25,7 @@ class LoraError(Exception):
 
 @dataclass(frozen=True)
 class Lora:
-    source: str  # Hugging Face repo, or a file name in loras/
+    source: str  # Hugging Face repo, or a file name in models/Lora
     file: str
     revision: str
     weight: float
@@ -55,7 +56,7 @@ def ignore_token():
 
 
 def parse_source(text):
-    """Turn what was typed into (source, file). Accepts repo names, links and files in loras/."""
+    """Turn what was typed into (source, file). Accepts repo names, links and files in models/Lora."""
     text = (text or "").strip()
     text = re.sub(r"^(https?://)?(www\.)?(huggingface\.co|hf\.co)/", "", text).split("?")[0].strip("/")
     if text.endswith(".safetensors") and "/" not in text:
@@ -71,7 +72,9 @@ def parse_source(text):
 
 
 def local_files():
-    return sorted(path.name for path in FOLDER.glob("*.safetensors"))
+    """Your own LoRA files, as name -> path."""
+    files = {path.name: path for folder in reversed(FOLDERS) for path in folder.glob("*.safetensors")}
+    return dict(sorted(files.items()))
 
 
 def my_loras():
@@ -95,8 +98,8 @@ def find(source):
     """What a repo or local file holds, without downloading it."""
     if "/" not in source:
         if source not in local_files():
-            raise LoraError(f"{source} is not in the loras folder.")
-        return Found(source, {source: (FOLDER / source).stat().st_size})
+            raise LoraError(f"{source} is not in the models/Lora folder.")
+        return Found(source, {source: local_files()[source].stat().st_size})
 
     from huggingface_hub import HfApi
     from huggingface_hub.errors import RepositoryNotFoundError
@@ -131,16 +134,14 @@ def choose(source, file, weight, download=True, owner=None):
     if not download:
         path = ""
     elif "/" not in source:
-        path = str(FOLDER / file)
+        path = str(local_files()[file])
     else:
-        from huggingface_hub import hf_hub_download
         from huggingface_hub.errors import GatedRepoError
 
+        wanted = downloads.File(source, file, found.revision, f"{downloads.LORAS}/{source}", found.files[file])
         try:
-            downloads.fetch(
-                f"LoRA {source}", [(source, file, found.revision, found.files[file])], owner=owner, token=_token
-            )
-            path = hf_hub_download(source, file, revision=found.revision, token=_token)
+            downloads.fetch(f"LoRA {source}", [wanted], owner=owner, token=_token)
+            path = str(wanted.path)
         except GatedRepoError:
             raise LoraError(f"{source} needs you to accept its terms on Hugging Face, and an HF_TOKEN.") from None
         except Exception as error:

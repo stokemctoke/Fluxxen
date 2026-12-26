@@ -1,9 +1,17 @@
-"""Downloads from Hugging Face, and what the page should say about them while they run."""
+"""Downloads from Hugging Face into the models folder, and what the page should say about them while they run."""
 
+import os
+import shutil
 import time
 from collections import deque
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Lock
+from typing import NamedTuple
+
+# Laid out like the models folder of Stable Diffusion WebUI Forge, so that the two can share one.
+MODELS_DIR = Path(os.getenv("FLUXXEN_MODELS_DIR") or Path(__file__).parent.parent / "models")
+CHECKPOINTS, LORAS, SHARED_PARTS, HELPER = "Stable-diffusion", "Lora", "Shared", "Prompt-helper"
 
 SPEED_SECONDS = 10  # speed is the average over this long, so that it doesn't jump about
 
@@ -124,32 +132,94 @@ def working(text):
     return show(Task(text))
 
 
-def is_here(repo, file, revision):
-    from huggingface_hub import try_to_load_from_cache
+class File(NamedTuple):
+    """A file on Hugging Face, and the part of the models folder it belongs in."""
 
-    return isinstance(try_to_load_from_cache(repo, file, revision=revision), str)
+    repo: str
+    name: str
+    revision: str
+    folder: str
+    size: int = 0  # bytes, or 0 if not known
+
+    @property
+    def path(self):
+        return MODELS_DIR / self.folder / self.name
 
 
-def files_in(repo, revision, wanted):
-    """The files of a repo that `wanted` accepts, as `fetch` needs them."""
+def is_here(file):
+    """Whether the file can be used as it is. One that somebody copied in counts, and is never replaced."""
+    from huggingface_hub._local_folder import read_download_metadata
+
+    if not file.path.is_file():
+        return False
+    origin = read_download_metadata(MODELS_DIR / file.folder, file.name)
+    return origin is None or origin.commit_hash == file.revision
+
+
+def files_in(repo, revision, folder, wanted, last):
+    """The files of a repo that `wanted` accepts. `last` names one that is only there once the others are.
+
+    Without a connection the answer is an empty list, as long as everything is already here.
+    """
     from huggingface_hub import HfApi
 
-    info = HfApi().model_info(repo, revision=revision, files_metadata=True)
-    return [(repo, s.rfilename, revision, s.size or 0) for s in info.siblings if wanted(s.rfilename)]
+    try:
+        info = HfApi().model_info(repo, revision=revision, files_metadata=True)
+    except Exception as error:
+        if not (MODELS_DIR / folder / last).is_file():
+            raise
+        print(f"Could not check for downloads: {type(error).__name__}", flush=True)
+        return []
+    files = [File(repo, s.rfilename, revision, folder, s.size or 0) for s in info.siblings if wanted(s.rfilename)]
+    return sorted(files, key=lambda file: file.name == last)
+
+
+def reuse(file):
+    """Take a file from where Fluxxen used to keep it, Hugging Face's own cache, instead of downloading it again.
+
+    The old copy stays, as other programs may use it. On the same disk both are one file, which takes no more space.
+    """
+    from huggingface_hub import try_to_load_from_cache
+    from huggingface_hub._local_folder import write_download_metadata
+
+    for cache in (None, MODELS_DIR):  # --models-dir used to say where that cache was
+        old = try_to_load_from_cache(file.repo, file.name, cache_dir=cache, revision=file.revision)
+        if not isinstance(old, str) or file.path.exists():
+            continue
+        real = Path(old).resolve()
+        file.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(real, file.path)
+        except OSError:  # another disk, or one that can't do this
+            unfinished = file.path.with_name(file.path.name + ".part")
+            try:
+                shutil.copyfile(real, unfinished)
+                unfinished.replace(file.path)
+            except OSError:
+                unfinished.unlink(missing_ok=True)
+                continue
+        if real.name != Path(old).name:  # the cache names files by their contents, except on some Windows computers
+            write_download_metadata(MODELS_DIR / file.folder, file.name, file.revision, real.name)
+        print(f"Found {file.name} from before. It is now in {file.path.parent}.", flush=True)
+        return True
+    return False
 
 
 def fetch(name, files, owner=None, token=None):
-    """Download the files that aren't here yet, showing one progress bar for all of them.
-
-    Each file is (repo, file, revision, bytes), with 0 bytes if the size isn't known.
-    """
+    """Download the files that aren't here yet, showing one progress bar for all of them."""
     from huggingface_hub import hf_hub_download
 
-    missing = [file for file in files if not is_here(*file[:3])]
+    missing = [file for file in files if not is_here(file)]
+    if missing:
+        with show(Task(f"Looking for {name}", owner)):
+            missing = [file for file in missing if not reuse(file)]
     if not missing:
         return
-    with show(Download(name, sum(size for *_, size in missing), owner)) as download:
-        for repo, file, revision, size in missing:
-            download.start_file(size)
-            hf_hub_download(repo, file, revision=revision, token=token, tqdm_class=download.bar_class())
+    with show(Download(name, sum(file.size for file in missing), owner)) as download:
+        for file in missing:
+            download.start_file(file.size)
+            hf_hub_download(
+                file.repo, file.name, revision=file.revision, token=token, local_dir=MODELS_DIR / file.folder,
+                tqdm_class=download.bar_class(),
+            )
             download.finish_file()

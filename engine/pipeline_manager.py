@@ -36,17 +36,17 @@ class PipelineManager:
         import torch
         from diffusers import FluxPipeline
 
-        shared = SHARED[MODELS[default].family]
+        family = MODELS[default].family
         keys = [default, *(k for k in MODELS if k != default)] if self.keep_all else [default]
-        self._download_together(keys, shared)
+        self._download_together(keys, family)
         for key in keys:
             self.transformers[key] = self._load_transformer(key, self._download(key))
 
         print("Loading text encoders.", flush=True)
         with downloads.working("Loading text encoders"):
             self.pipe = FluxPipeline.from_pretrained(
-                shared["repo"],
-                revision=shared["revision"],
+                downloads.MODELS_DIR / downloads.SHARED_PARTS / family,
+                local_files_only=True,
                 transformer=self.transformers[default],
                 dtype=torch.bfloat16,
             )
@@ -144,28 +144,34 @@ class PipelineManager:
         gc.collect()
         torch.cuda.empty_cache()
 
-    def _download_together(self, keys, shared):
+    def _download_together(self, keys, family):
         """Get everything for a first start as one download, so that the page can say how long all of it takes."""
+        shared = SHARED[family]
         parts = ("scheduler/", "text_encoder", "tokenizer", "vae/", "model_index.json")  # not its own transformer
-        try:
-            files = downloads.files_in(shared["repo"], shared["revision"], lambda file: file.startswith(parts))
-            for key in keys:
-                model = MODELS[key]
-                files += downloads.files_in(model.repo, model.revision, lambda file: file == model.files[self.copy])
-        except Exception as error:
-            # Offline, for instance. Loading still works if the files are here, and explains itself if not.
-            print(f"Could not check for downloads: {type(error).__name__}", flush=True)
-            return
-        downloads.fetch(" and ".join([*(MODELS[key].name for key in keys), "text encoders"]), files)
+        files = downloads.files_in(
+            shared["repo"], shared["revision"], f"{downloads.SHARED_PARTS}/{family}",
+            lambda file: file.startswith(parts), last="model_index.json",
+        )
+        checkpoints = [self._file(key) for key in keys]
+        if not all(downloads.is_here(file) for file in checkpoints):
+            try:
+                checkpoints = [self._with_size(file) for file in checkpoints]
+            except Exception as error:
+                print(f"Could not check the size: {type(error).__name__}", flush=True)
+        downloads.fetch(" and ".join([*(MODELS[key].name for key in keys), "text encoders"]), files + checkpoints)
+
+    def _file(self, key):
+        model = MODELS[key]
+        return downloads.File(model.repo, model.files[self.copy], model.revision, downloads.CHECKPOINTS)
+
+    def _with_size(self, file):
+        return downloads.files_in(file.repo, file.revision, file.folder, lambda name: name == file.name, last=file.name)[0]
 
     def _download(self, key):
-        from huggingface_hub import hf_hub_download
-
-        model = MODELS[key]
-        here = downloads.is_here(model.repo, model.files[self.copy], model.revision)
-        print(f"{'Loading' if here else 'Downloading'} {model.name} {self.copy}.", flush=True)
-        downloads.fetch(model.name, [(model.repo, model.files[self.copy], model.revision, 0)])
-        return hf_hub_download(model.repo, model.files[self.copy], revision=model.revision)
+        model, file = MODELS[key], self._file(key)
+        print(f"{'Loading' if downloads.is_here(file) else 'Getting'} {model.name} {self.copy}.", flush=True)
+        downloads.fetch(model.name, [file])
+        return str(file.path)
 
     def _load_transformer(self, key, path):
         import torch

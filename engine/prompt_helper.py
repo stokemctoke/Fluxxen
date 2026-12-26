@@ -22,16 +22,17 @@ class PromptHelper:
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
         repo, revision = PROMPT_HELPER["repo"], PROMPT_HELPER["revision"]
+        folder = f"{downloads.HELPER}/{repo.split('/')[-1]}"
         print("Loading the prompt helper. The first time, this is a large download.", flush=True)
-        try:
-            files = downloads.files_in(repo, revision, lambda file: file.endswith((".json", ".jinja", ".txt", ".safetensors")))
-        except Exception as error:
-            print(f"Could not check for downloads: {type(error).__name__}", flush=True)  # loading may still work
-            files = []
-        downloads.fetch("the prompt helper", files)
+        wanted = (".json", ".jinja", ".txt", ".safetensors")
+        downloads.fetch(
+            "the prompt helper",
+            downloads.files_in(repo, revision, folder, lambda file: file.endswith(wanted), last="config.json"),
+        )
+        path = downloads.MODELS_DIR / folder
         with downloads.working("Loading the prompt helper"):
-            self.tokenizer = AutoTokenizer.from_pretrained(repo, revision=revision)
-            self.model = AutoModelForCausalLM.from_pretrained(repo, revision=revision, dtype=torch.bfloat16).eval()
+            self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
+            self.model = AutoModelForCausalLM.from_pretrained(path, local_files_only=True, dtype=torch.bfloat16).eval()
 
     def write(self, prompt, seed, device="cuda"):
         import torch

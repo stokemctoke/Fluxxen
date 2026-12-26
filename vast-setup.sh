@@ -8,6 +8,6 @@ if ! command -v git >/dev/null || ! command -v curl >/dev/null; then
 fi
 
 mkdir -p /workspace && cd /workspace
-[ -d fluxxen ] || git clone https://github.com/stokemctoke/fluxxen
+[ -d fluxxen ] || git clone https://github.com/stokemctoke/Fluxxen fluxxen
 cd fluxxen
 ./install.sh

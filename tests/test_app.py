@@ -621,3 +621,92 @@ def test_download_limits_can_be_overridden(monkeypatch):
     monkeypatch.setenv(name + "LIMIT", "3gb")
     launch.save_memory()
     assert os.environ[name + "SIZE"] == "512mb" and os.environ[name + "LIMIT"] == "3gb"
+
+
+@pytest.fixture
+def models_dir(tmp_path, monkeypatch):
+    """An empty models folder, and what gets downloaded into it."""
+    import huggingface_hub
+    from huggingface_hub._local_folder import write_download_metadata
+
+    fetched = []
+
+    def download(repo, name, revision, token, local_dir, tqdm_class):
+        fetched.append(name)
+        path = Path(local_dir) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("downloaded")
+        write_download_metadata(Path(local_dir), name, revision, "etag")
+
+    monkeypatch.setattr(downloads, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *args, **kwargs: None)
+    return SimpleNamespace(path=tmp_path / "models", fetched=fetched)
+
+
+A_MODEL = downloads.File("me/model", "model-Q8.gguf", "a" * 40, downloads.CHECKPOINTS, 10)
+
+
+def test_a_model_is_downloaded_once_under_its_own_name(models_dir):
+    downloads.fetch("a model", [A_MODEL])
+    downloads.fetch("a model", [A_MODEL])
+    assert models_dir.fetched == ["model-Q8.gguf"]
+    assert (models_dir.path / "Stable-diffusion" / "model-Q8.gguf").read_text() == "downloaded"
+
+
+def test_a_newer_version_is_downloaded(models_dir):
+    downloads.fetch("a model", [A_MODEL])
+    downloads.fetch("a model", [A_MODEL._replace(revision="b" * 40)])
+    assert len(models_dir.fetched) == 2
+
+
+def test_a_file_you_copied_in_is_never_replaced(models_dir):
+    A_MODEL.path.parent.mkdir(parents=True)
+    A_MODEL.path.write_text("mine")
+    downloads.fetch("a model", [A_MODEL])
+    assert A_MODEL.path.read_text() == "mine" and not models_dir.fetched
+
+
+@pytest.mark.parametrize("same_disk", [True, False])
+def test_a_model_from_an_older_version_is_reused(models_dir, tmp_path, monkeypatch, same_disk):
+    import huggingface_hub
+
+    old = tmp_path / "cache" / "etag"
+    old.parent.mkdir()
+    old.write_text("from before")
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *args, **kwargs: str(old))
+    if not same_disk:
+        def fail(*args):
+            raise OSError("another disk")
+        monkeypatch.setattr(downloads.os, "link", fail)
+    downloads.fetch("a model", [A_MODEL])
+    assert A_MODEL.path.read_text() == "from before" and old.exists() and not models_dir.fetched
+    assert A_MODEL.path.samefile(old) == same_disk
+    assert [path.name for path in A_MODEL.path.parent.glob("*") if path.is_file()] == ["model-Q8.gguf"]
+
+
+def test_without_internet_only_a_complete_folder_will_do(models_dir, monkeypatch):
+    import huggingface_hub
+
+    def offline(*args, **kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", offline)
+    ask = lambda: downloads.files_in("me/parts", "a" * 40, "Shared/x", lambda file: True, last="index.json")
+    with pytest.raises(ConnectionError):
+        ask()
+    (models_dir.path / "Shared" / "x").mkdir(parents=True)
+    (models_dir.path / "Shared" / "x" / "index.json").touch()
+    assert ask() == []
+
+
+def test_own_loras_are_found_in_both_folders(tmp_path, monkeypatch):
+    new, old = tmp_path / "new", tmp_path / "old"
+    for folder, names in ((new, "ac"), (old, "ab"), (new / "someone" / "theirs", "d")):
+        folder.mkdir(parents=True)
+        for name in names:
+            (folder / f"{name}.safetensors").touch()
+    monkeypatch.setattr(loras, "FOLDERS", (new, old))
+    assert loras.local_files() == {
+        "a.safetensors": new / "a.safetensors", "b.safetensors": old / "b.safetensors", "c.safetensors": new / "c.safetensors",
+    }

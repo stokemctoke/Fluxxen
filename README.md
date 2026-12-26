@@ -44,7 +44,7 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
 | M3. Styles and advanced settings | Done: running on the Hugging Face Space, with FLUX.1 Krea added |
 | M4. LoRAs | Done: tested with three LoRAs at once on the Hugging Face Space |
 | M5. Prompt helper | Done: running on the Hugging Face Space |
-| M6. Local and rented GPU release | In progress: tested on a rented RTX 4090. Not yet tested on RunPod, or on Windows with a graphics card |
+| M6. Local and rented GPU release | In progress: tested on a rented RTX 3090 and 4090. Not yet tested on RunPod, or on Windows with a graphics card |
 
 ## What works now
 
@@ -98,8 +98,8 @@ To stop Fluxxen, close its black window.
 You need NVIDIA driver 570 or newer.
 
 ```
-git clone https://github.com/stokemctoke/fluxxen
-cd fluxxen
+git clone https://github.com/stokemctoke/Fluxxen
+cd Fluxxen
 ./install.sh
 ./run.sh
 ```
@@ -108,7 +108,8 @@ cd fluxxen
 
 - **Your images** are saved in `outputs/`, in a folder for each day.
 - **To update,** run `git pull` and then the installer again. If you used the ZIP, extract the new one into a new
-  folder, move your `outputs`, `loras` and `hf_token.txt` across, and run the installer. Models aren't downloaded again.
+  folder, move your `outputs`, `models` and `hf_token.txt` across, and run the installer. Models aren't downloaded again.
+  If you have a `loras` folder from an older version, move that too.
 - **Options** go after the command, such as `run.bat --port 7861` or `./run.sh --port 7861`:
 
 | Option | What it does |
@@ -117,12 +118,31 @@ cd fluxxen
 | `--listen` | Lets other devices on your network connect |
 | `--share` | Makes a temporary public link |
 | `--password secret` | Asks for this password, with the user name `fluxxen` |
-| `--models-dir D:\models` | Keeps downloaded models in this folder |
+| `--models-dir D:\models` | Uses this folder for models and LoRAs, such as the one Forge uses |
 | `--copy Q6` | Chooses the model copy: `Q8`, `Q6` or `Q5` |
 | `--lowvram`, `--no-lowvram` | Turns low-memory mode on or off |
 | `--dry-run` | Shows the page with placeholder images, without downloading models |
 
 With `--listen` or `--share`, anyone who can reach the page can use your GPU, so add a password.
+
+### Where models are kept
+
+Everything is in the `models` folder, laid out like the one in Stable Diffusion WebUI Forge:
+
+| Folder | What is in it |
+|---|---|
+| `models/Stable-diffusion` | The FLUX models, such as `flux1-dev-Q8_0.gguf` |
+| `models/Lora` | Your own LoRA files. Those from Hugging Face go in folders named after their owner |
+| `models/Shared` | Text encoders and VAE, which all the models use |
+| `models/Prompt-helper` | The magic wand's language model |
+
+- **To free space,** stop Fluxxen and delete a model's file. It is downloaded again if you choose that model.
+- **If you have a model already,** put it in `models/Stable-diffusion` with the file name given in
+  [config/models.yaml](config/models.yaml). Fluxxen uses your file as it is, and never replaces it.
+- **To share models with Forge,** start with `--models-dir` and the path of Forge's own `models` folder.
+- **Downloads from an older version** are found and reused. They also stay in Hugging Face's own folder,
+  `~/.cache/huggingface/hub`, in case another program uses them. On the same disk this takes no extra space, but to
+  free the space you have to delete both.
 
 ### What each card uses
 
@@ -202,7 +222,8 @@ one and lets you choose another. LoRAs that don't fit the model are refused.
   - **On a rented GPU:** set the environment variable `HF_TOKEN`.
 - **Anyone who can open the page can use and see the names of your private LoRAs** while the token is set. A public
   Space ignores the token for this reason, but `--share` and `--listen` do not.
-- **Files on your computer:** put `.safetensors` files in a folder called `loras` next to `app.py`, then restart.
+- **Files on your computer:** put `.safetensors` files in `models/Lora`, then restart. A `loras` folder from an older
+  version still works.
 
 ## Hugging Face Space
 
