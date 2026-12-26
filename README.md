@@ -195,21 +195,24 @@ in the machine's log. The user name is `fluxxen`.
 2. Under **Docker options**, add `-p 7860:7860 -e FLUXXEN_PASSWORD=your-password`, and `-e HF_TOKEN=...` for your own LoRAs.
 3. Rent a machine with a CUDA version of **12.8 or higher**. That comes from the machine's driver, so a different image
    doesn't change it.
-4. When the log shows `Running on local URL`, open the address next to port 7860 in the machine's **IP & ports** list.
+4. When the log shows `Open Fluxxen in your browser`, open the link next to it and sign in as `fluxxen`. Vast.ai gives
+   port 7860 a different number on each machine, so `:7860` won't work in your browser. The link starts with `http://`,
+   not `https://`.
 
 This address isn't encrypted, so use a password you don't use anywhere else.
 
 **With Jupyter or SSH instead:** use a plain Ubuntu or Vast.ai base image, with the same disk size and CUDA version as
 above. Paste the contents of [vast-setup.sh](vast-setup.sh) into the template's on-start script. It installs Fluxxen in
-`/workspace/fluxxen` when the machine starts. When the log says `Fluxxen is installed`, run this in the terminal and
-open the `.gradio.live` link it prints:
+`/workspace/fluxxen` when the machine starts. Add `-p 7860:7860` to the template's Docker options. When the log says
+`Fluxxen is installed`, run this in the terminal and open the link it prints after `Open Fluxxen in your browser`:
 
 ```
-cd /workspace/fluxxen && .venv/bin/python launch.py --share --password your-password
+cd /workspace/fluxxen && .venv/bin/python launch.py --listen --password your-password
 ```
 
-If the machine has port 7860 open, you can use `--listen` in place of `--share`, and open the address next to that port
-in **IP & ports**. Like the one above, it isn't encrypted.
+Like the one above, this address isn't encrypted. If no such link appears, click the machine's IP and ports button and
+use the address to the left of `-> 7860/tcp`, with `http://` in front. If port 7860 isn't listed, use `--share` in place
+of `--listen` and open the `.gradio.live` link. Shared pages can't download or delete models in the Models panel.
 
 Download the images you want to keep before you destroy a machine. A stopped one still charges for storage.
 

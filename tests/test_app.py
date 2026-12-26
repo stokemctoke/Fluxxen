@@ -900,8 +900,32 @@ def test_only_the_owner_can_manage_models(monkeypatch, options, allowed):
     monkeypatch.setattr(launch, "check_port", lambda *args: None)
     monkeypatch.setattr(launch, "save_memory", lambda: None)
     monkeypatch.setattr(app.demo, "launch", lambda **options: None)
+    monkeypatch.setattr(app.demo, "block_thread", lambda: None)
     launch.main()
     assert os.getenv("FLUXXEN_MANAGE_MODELS") == allowed
+
+
+@pytest.mark.parametrize(
+    "options, ip, link",
+    [
+        (["--listen"], "192.0.2.1", "http://192.0.2.1:33526"),
+        (["--listen", "--port", "7861"], "192.0.2.1", None),  # a port the machine doesn't open
+        (["--listen"], "", None),  # not on Vast.ai
+        ([], "192.0.2.1", None),  # only this machine can connect
+    ],
+)
+def test_vast_link_is_printed(monkeypatch, capsys, options, ip, link):
+    monkeypatch.setenv("FLUXXEN_MANAGE_MODELS", "0")
+    monkeypatch.setenv("PUBLIC_IPADDR", ip)
+    monkeypatch.setenv("VAST_TCP_PORT_7860", "33526")
+    monkeypatch.setattr(sys, "argv", ["launch.py", *options])
+    monkeypatch.setattr(launch, "check_port", lambda *args: None)
+    monkeypatch.setattr(launch, "save_memory", lambda: None)
+    monkeypatch.setattr(app.demo, "launch", lambda **options: None)
+    monkeypatch.setattr(app.demo, "block_thread", lambda: None)
+    launch.main()
+    printed = capsys.readouterr().out
+    assert f"browser: {link}\n" in printed if link else "browser:" not in printed
 
 
 def test_a_space_never_lets_visitors_manage_models(monkeypatch):

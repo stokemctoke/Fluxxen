@@ -43,6 +43,12 @@ def check_port(host, port):
             ) from None
 
 
+def vast_address(port):
+    """The page's address on a Vast.ai machine, which gives each port a different number on the internet."""
+    ip, outside_port = os.getenv("PUBLIC_IPADDR"), os.getenv(f"VAST_TCP_PORT_{port}")
+    return f"http://{ip}:{outside_port}" if ip and outside_port else None
+
+
 def read_token():
     """Use the Hugging Face token in hf_token.txt, unless HF_TOKEN is already set."""
     if not os.getenv("HF_TOKEN") and TOKEN_FILE.exists():
@@ -93,8 +99,12 @@ def main():
         share=args.share,
         inbrowser=args.open,
         auth=("fluxxen", args.password) if args.password else None,
+        prevent_thread_lock=True,
         **LAUNCH,
     )
+    if args.listen and (address := vast_address(args.port)):
+        print(f"\n* Open Fluxxen in your browser: {address}\n  Use http, not https.\n", flush=True)
+    demo.block_thread()
 
 
 if __name__ == "__main__":
