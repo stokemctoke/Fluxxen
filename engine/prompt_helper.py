@@ -2,6 +2,7 @@
 
 import re
 
+from . import downloads
 from .models import PROMPT_HELPER
 
 MAX_TOKENS = 170  # about 120 words, which leaves room for styles in what Schnell can read
@@ -22,8 +23,15 @@ class PromptHelper:
 
         repo, revision = PROMPT_HELPER["repo"], PROMPT_HELPER["revision"]
         print("Loading the prompt helper. The first time, this is a large download.", flush=True)
-        self.tokenizer = AutoTokenizer.from_pretrained(repo, revision=revision)
-        self.model = AutoModelForCausalLM.from_pretrained(repo, revision=revision, dtype=torch.bfloat16).eval()
+        try:
+            files = downloads.files_in(repo, revision, lambda file: file.endswith((".json", ".jinja", ".txt", ".safetensors")))
+        except Exception as error:
+            print(f"Could not check for downloads: {type(error).__name__}", flush=True)  # loading may still work
+            files = []
+        downloads.fetch("the prompt helper", files)
+        with downloads.working("Loading the prompt helper"):
+            self.tokenizer = AutoTokenizer.from_pretrained(repo, revision=revision)
+            self.model = AutoModelForCausalLM.from_pretrained(repo, revision=revision, dtype=torch.bfloat16).eval()
 
     def write(self, prompt, seed, device="cuda"):
         import torch

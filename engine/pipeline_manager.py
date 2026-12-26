@@ -4,6 +4,7 @@ import gc
 from pathlib import Path
 from threading import RLock
 
+from . import downloads
 from .models import CONFIG, MODELS, SHARED
 
 
@@ -28,24 +29,31 @@ class PipelineManager:
 
     def load(self, default):
         """Load the default model, and with `keep_all` the others too."""
+        with self.lock:
+            self._load(default)
+
+    def _load(self, default):
         import torch
         from diffusers import FluxPipeline
 
-        for key in [default, *(k for k in MODELS if k != default)] if self.keep_all else [default]:
+        shared = SHARED[MODELS[default].family]
+        keys = [default, *(k for k in MODELS if k != default)] if self.keep_all else [default]
+        self._download_together(keys, shared)
+        for key in keys:
             self.transformers[key] = self._load_transformer(key, self._download(key))
 
-        shared = SHARED[MODELS[default].family]
-        print("Loading text encoders. The first time, this downloads about 10 GB.", flush=True)
-        self.pipe = FluxPipeline.from_pretrained(
-            shared["repo"],
-            revision=shared["revision"],
-            transformer=self.transformers[default],
-            dtype=torch.bfloat16,
-        )
-        self.pipe.set_progress_bar_config(disable=True)
-        if not self.low_vram:
-            self.pipe.to("cuda")
-        self._place()
+        print("Loading text encoders.", flush=True)
+        with downloads.working("Loading text encoders"):
+            self.pipe = FluxPipeline.from_pretrained(
+                shared["repo"],
+                revision=shared["revision"],
+                transformer=self.transformers[default],
+                dtype=torch.bfloat16,
+            )
+            self.pipe.set_progress_bar_config(disable=True)
+            if not self.low_vram:
+                self.pipe.to("cuda")
+            self._place()
 
     def is_loaded(self, key):
         return key in self.transformers
@@ -136,23 +144,39 @@ class PipelineManager:
         gc.collect()
         torch.cuda.empty_cache()
 
+    def _download_together(self, keys, shared):
+        """Get everything for a first start as one download, so that the page can say how long all of it takes."""
+        parts = ("scheduler/", "text_encoder", "tokenizer", "vae/", "model_index.json")  # not its own transformer
+        try:
+            files = downloads.files_in(shared["repo"], shared["revision"], lambda file: file.startswith(parts))
+            for key in keys:
+                model = MODELS[key]
+                files += downloads.files_in(model.repo, model.revision, lambda file: file == model.files[self.copy])
+        except Exception as error:
+            # Offline, for instance. Loading still works if the files are here, and explains itself if not.
+            print(f"Could not check for downloads: {type(error).__name__}", flush=True)
+            return
+        downloads.fetch(" and ".join([*(MODELS[key].name for key in keys), "text encoders"]), files)
+
     def _download(self, key):
         from huggingface_hub import hf_hub_download
 
         model = MODELS[key]
         print(f"Loading {model.name} {self.copy}. The first time, this is a large download.", flush=True)
+        downloads.fetch(model.name, [(model.repo, model.files[self.copy], model.revision, 0)])
         return hf_hub_download(model.repo, model.files[self.copy], revision=model.revision)
 
     def _load_transformer(self, key, path):
         import torch
         from diffusers import FluxTransformer2DModel, GGUFQuantizationConfig
 
-        return FluxTransformer2DModel.from_single_file(
-            path,
-            config=str(CONFIG / "transformers" / key),
-            quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
-            dtype=torch.bfloat16,
-        )
+        with downloads.working(f"Loading {MODELS[key].name}"):
+            return FluxTransformer2DModel.from_single_file(
+                path,
+                config=str(CONFIG / "transformers" / key),
+                quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+                dtype=torch.bfloat16,
+            )
 
     def _scheduler(self, key):
         from diffusers import FlowMatchEulerDiscreteScheduler

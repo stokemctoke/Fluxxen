@@ -6,10 +6,12 @@ import random
 import re
 import tempfile
 import time
+import traceback
 import zipfile
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
+from threading import Event, Thread
 from uuid import uuid4
 
 import gradio as gr
@@ -18,7 +20,7 @@ from PIL import Image
 from engine.generate import (
     MAX_SEED, GenerationRequest, estimate_seconds, generate, generate_placeholder, note_step,
 )
-from engine import loras, prompt_helper
+from engine import downloads, loras, prompt_helper
 from engine.metadata import describe, save_png
 from engine.models import DEFAULT_MODEL, MODELS
 from engine.pipeline_manager import PipelineManager
@@ -34,12 +36,54 @@ plan = runtime.memory_plan()
 manager = helper = None
 if not runtime.DRY_RUN:
     manager = PipelineManager(copy=plan.copy, low_vram=plan.low_vram, keep_all=runtime.ON_ZEROGPU)
-    manager.load(DEFAULT_MODEL)
     helper = prompt_helper.PromptHelper()
     if runtime.ON_ZEROGPU:
-        helper.load()  # elsewhere it waits until someone uses it
+        # Everything has to be loaded before the page opens. Elsewhere, see Startup.
+        manager.load(DEFAULT_MODEL)
+        helper.load()
 if runtime.is_public_space():
     loras.ignore_token()  # or visitors could use the owner's private LoRAs
+
+
+class Startup:
+    """Loads the first model while the page is already open, so that a long first download can be followed there."""
+
+    def __init__(self):
+        self.ready = Event()
+        self.problem = ""
+        self.thread = None
+
+    def begin(self):
+        if self.ready.is_set() or (self.thread and self.thread.is_alive()):
+            return
+        self.problem = ""
+        self.thread = Thread(target=self._load, daemon=True)  # daemon, so that Ctrl+C still ends the app
+        self.thread.start()
+
+    def _load(self):
+        try:
+            manager.load(DEFAULT_MODEL)
+            self.ready.set()
+            print("Fluxxen is ready.", flush=True)
+        except Exception as error:
+            traceback.print_exc()
+            reason = " ".join(str(error).split())[:200]
+            self.problem = f"Fluxxen couldn't get its models ready. {type(error).__name__}: {reason.rstrip('.')}. Press Generate to try again."
+
+    def wait(self, stop_file):
+        """Wait until the model is loaded. False if the visitor pressed Stop first."""
+        self.begin()  # tries again if it failed earlier
+        while not self.ready.wait(0.5):
+            if stop_file.exists():
+                return False
+            if self.problem:
+                raise gr.Error(self.problem, print_exception=False)
+        return True
+
+
+startup = Startup()
+if manager is None or runtime.ON_ZEROGPU:
+    startup.ready.set()
 
 
 @runtime.gpu(duration=estimate_seconds)
@@ -97,7 +141,7 @@ def improve(prompt, rewrite, *sources):
     if prompt != written:  # typed or edited since, so start from this
         own = prompt
     if helper and helper.model is None:
-        gr.Info("Loading the prompt helper. The first time, this is a large download.")
+        gr.Info("The prompt helper has to load first. Your prompt changes by itself after that.")
     yield gr.update(interactive=False), *wand(busy=True), gr.skip(), gr.skip()
     text = enhance_prompt(own, sources)
     if text:
@@ -121,9 +165,9 @@ def lora_slots(values):
     return [(source.strip(), file, weight) for source, file, weight in slots if (source or "").strip() and weight]
 
 
-def get_lora(source, file, weight, model_key):
+def get_lora(source, file, weight, model_key, owner=None):
     try:
-        lora = loras.choose(source, file, weight, download=not runtime.DRY_RUN)
+        lora = loras.choose(source, file, weight, download=not runtime.DRY_RUN, owner=owner)
         if manager:
             loras.check_fits(lora, manager.transformers[model_key])
         return lora
@@ -219,8 +263,13 @@ def create(
     steps = steps_for(model, quality, custom_steps)
     batch = session.start(count, size, f"{model.name} {plan.copy}", steps)
 
+    if not startup.ready.is_set():
+        session.status = "Getting ready. Your image starts by itself after that…"
+        yield render(session)
+        if not startup.wait(stop_file):
+            return
     if manager and not manager.is_loaded(model.key):
-        session.status = f"Loading {model.name}. The first time, this is a large download…"
+        session.status = f"Loading {model.name}…"
         yield render(session)
         manager.ensure(model.key)  # here, so that the image's time doesn't include it
 
@@ -228,7 +277,7 @@ def create(
     for source, file, weight in lora_slots(lora_values):
         session.status = f"Getting LoRA {source}…"
         yield render(session)
-        chosen.append(get_lora(source, file, weight, model.key))
+        chosen.append(get_lora(source, file, weight, model.key, session.job))
     if len({(lora.source, lora.file) for lora in chosen}) < len(chosen):
         raise gr.Error("The same LoRA is in two slots. Use one slot and raise its weight.", print_exception=False)
 
@@ -406,8 +455,19 @@ def forget(session):
 
 
 def running(active):
-    """The buttons, the timer that fills Stop, and an empty Stop to start from."""
-    return gr.update(visible=not active), gr.update(visible=active), gr.update(active=active), theme.progress_css(0)
+    """The buttons, the timer that fills Stop, and an empty Stop and download bar to start from."""
+    return (
+        gr.update(visible=not active), gr.update(visible=active), gr.update(active=active), theme.progress_css(0),
+        show_downloads(),
+    )
+
+
+def show_downloads(session=None):
+    """A thin bar with what is being downloaded or loaded, or nothing."""
+    task = downloads.current(session and session.job)
+    if task:
+        return theme.download_bar(task.describe(), task.fraction)
+    return theme.download_bar(startup.problem, failed=True) if startup.problem else ""
 
 
 def show_progress(session):
@@ -446,6 +506,8 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     batch_style = gr.HTML(theme.batch_css(Session()), elem_id="batch-style", padding=False)
     progress_style = gr.HTML(theme.progress_css(0), elem_id="progress-style", padding=False)
     ticker = gr.Timer(0.5, active=False)
+    # Downloads can start before any job, except on ZeroGPU, where only a job's LoRAs are left to download.
+    download_ticker = ticker if runtime.ON_ZEROGPU else gr.Timer(1)
     gr.Markdown("# Fluxxen", elem_id="title")
     with gr.Row(equal_height=True):
         with gr.Column(scale=5, elem_id="prompt-box"):
@@ -461,6 +523,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
             added_triggers = gr.State([])
         generate_button = gr.Button("Generate", variant="primary", scale=1, min_width=130, elem_id="generate")
         stop_button = gr.Button("Stop", variant="stop", scale=1, min_width=130, visible=False, elem_id="stop")
+    downloads_bar = gr.HTML("", elem_id="downloads", padding=False)
     with gr.Accordion("Setup", open=False, elem_id="setup"):
         model = gr.Radio(
             [(f"{m.name} ({m.licence})", key) for key, m in MODELS.items()], value=DEFAULT_MODEL, label="Model",
@@ -541,7 +604,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
         prompt, model, aspect, width, height, count, quality, custom_steps, styles, random_seed, seed, guidance,
         *[control for source, file, weight, *_ in lora_rows for control in (source, file, weight)],
     ]
-    buttons = [generate_button, stop_button, ticker, progress_style]
+    buttons = [generate_button, stop_button, ticker, progress_style, downloads_bar]
     quick = {"show_progress": "hidden", "api_visibility": "private"}
 
     # Workers are separate on ZeroGPU; elsewhere everyone shares one GPU.
@@ -556,6 +619,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     stop_button.click(stop, session, [*buttons, *view], cancels=creating, queue=False, **quick)
 
     ticker.tick(show_progress, session, progress_style, queue=False, **quick)
+    download_ticker.tick(show_downloads, session, downloads_bar, queue=False, **quick)
 
     sizing = [model, aspect, width, height, quality, custom_steps]
     gr.on(
@@ -591,6 +655,8 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     full_size.click(None, js="() => window.fluxxenFullSize()")
 
 LAUNCH = {"theme": theme.theme, "css": theme.css, "head": theme.head, "ssr_mode": False, "footer_links": ["gradio", "settings"]}
+
+startup.begin()
 
 if __name__ == "__main__":
     demo.launch(**LAUNCH)

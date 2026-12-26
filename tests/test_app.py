@@ -18,7 +18,7 @@ import app
 import launch
 import runtime
 from scripts import install_packages
-from engine import loras, prompt_helper
+from engine import downloads, loras, prompt_helper
 from engine.generate import MAX_SEED, GenerationRequest, estimate_seconds
 from engine.metadata import read_png
 from engine.models import CONFIG, DEFAULT_MODEL, MODELS, SHARED, ZEROGPU_PLAN, MemoryPlan
@@ -519,3 +519,70 @@ def test_token_file_is_used_unless_the_variable_is_set(tmp_path, monkeypatch):
     monkeypatch.setenv("HF_TOKEN", "hf_variable")
     launch.read_token()
     assert os.environ["HF_TOKEN"] == "hf_variable"
+
+
+def test_download_progress_counts_all_its_files():
+    download = downloads.Download("things", 3e9)
+    assert download.describe() == "Downloading things · 0.0 of 3.0 GB"
+    download.start_file(1e9)
+    download.bars = {"arriving": 6e8, "written": 2e8}  # the same bytes, counted twice
+    assert download.fraction == pytest.approx(0.2)
+    download.finish_file()
+    download.start_file(2e9)
+    assert download.fraction == pytest.approx(1 / 3)
+
+
+def test_a_download_of_unknown_size_learns_it():
+    download = downloads.Download("a model", 0)
+    download.start_file(0)
+    assert download.fraction is None
+    bar = download.bar_class()(total=100, disable=True)
+    bar.update(25)
+    assert download.fraction == 0.25
+
+
+@pytest.mark.parametrize("seconds, text", [(20, "less than a minute left"), (130, "about 2 min left"), (7300, "about 2 hours left")])
+def test_time_left(seconds, text):
+    assert downloads.time_left(seconds) == text
+
+
+def test_a_visitors_lora_download_is_theirs_alone():
+    session = Session()
+    session.job = "mine"
+    with downloads.show(downloads.Download("LoRA me/<b>", 1e6, owner="mine")):
+        assert "me/&lt;b&gt;" in app.show_downloads(session)
+        assert app.show_downloads(Session()) == ""
+    assert app.show_downloads(session) == ""
+
+
+@pytest.fixture
+def slow_start(monkeypatch):
+    """The app before its models are loaded. The first try fails, the next one works."""
+    tries = []
+
+    def load(key):
+        tries.append(key)
+        if len(tries) == 1:
+            raise ConnectionError("no internet.")
+
+    monkeypatch.setattr(app, "manager", SimpleNamespace(load=load, is_loaded=lambda key: True))
+    monkeypatch.setattr(app, "startup", app.Startup())
+    return tries
+
+
+def test_a_failed_start_is_explained_and_tried_again(slow_start):
+    session = Session()
+    with pytest.raises(app.gr.Error, match="no internet. Press Generate"):
+        create("a cat", session)
+    app.finish(session)
+    assert "no internet" in app.show_downloads()
+    assert len(create("a cat", session).items()) == 1
+    assert app.show_downloads() == "" and len(slow_start) == 2
+
+
+def test_stop_works_while_the_models_load(slow_start, monkeypatch):
+    monkeypatch.setattr(app.startup, "begin", lambda: None)  # never gets ready
+    session = Session()
+    app.begin(session)
+    runtime.stop_file(session.job).touch()
+    assert not app.startup.wait(runtime.stop_file(session.job))

@@ -1,5 +1,6 @@
 """Colours, fonts and page scripts."""
 
+from html import escape
 from urllib.parse import quote
 
 import gradio as gr
@@ -84,6 +85,15 @@ css = f"""
 #undo::after {{ content: "Undo" / ""; }}
 .tool:hover::after, .tool:focus-visible::after {{ opacity: 1; }}
 .tool.busy {{ opacity: 1; color: {ACCENT_2}; border-color: {ACCENT_2}; animation: fluxxen-wait 1.2s ease-in-out infinite; }}
+/* Downloads and loading. Nothing at all shows when there is nothing to wait for. */
+#downloads:not(:has(.download)) {{ display: none; }}
+#downloads .html-container {{ padding: 0; }}
+.download {{ padding: 8px 12px 10px; border-radius: 4px; background: {PANEL}; }}
+.download span {{ font-family: 'JetBrains Mono', monospace; font-size: .85rem; color: {TEXT}; overflow-wrap: anywhere; }}
+.download.failed span {{ color: {WARNING}; }}
+.download .track {{ height: 4px; margin-top: 6px; border-radius: 2px; background: #4A4A4A; overflow: hidden; }}
+.download .fill {{ height: 100%; background: {ACCENT_2}; }}
+.download .fill.unknown {{ width: 100%; opacity: .7; animation: fluxxen-wait 1.8s ease-in-out infinite; }}
 #generate, #stop {{ font-family: 'Space Grotesk', sans-serif; letter-spacing: .08em;
   text-transform: uppercase; min-height: 100%; }}
 /* Stop fills with the batch's colour as steps finish. The filled part is a second, dark-on-colour copy of the
@@ -111,7 +121,7 @@ css = f"""
   border-radius: 4px; }}
 #history .thumbnail-item {{ border: {THUMBNAIL_BORDER} solid transparent; box-shadow: none; }}
 @keyframes fluxxen-wait {{ 50% {{ opacity: .45; }} }}
-@media (prefers-reduced-motion: reduce) {{ #batch img, .tool.busy {{ animation: none !important; }} }}
+@media (prefers-reduced-motion: reduce) {{ #batch img, .tool.busy, .download .fill {{ animation: none !important; }} }}
 #batch-style, #progress-style {{ position: absolute; height: 0; overflow: hidden; }}
 #fluxxen-full {{ position: fixed; inset: 0; z-index: 9999; overflow: auto; display: flex; background: {BACKGROUND}; }}
 #fluxxen-full img {{ margin: auto; max-width: none; flex: none; cursor: zoom-out; }}
@@ -164,6 +174,20 @@ def batch_css(session):
     if running := session.running():
         rules.append(f"#stop {{ --job: {BATCH_COLOURS[running.colour % len(BATCH_COLOURS)]}; }}")
     return f"<style>{' '.join(rules)}</style>"
+
+
+def download_bar(text, fraction=None, failed=False):
+    """A line of text over a thin bar, which pulses if nobody knows how long it takes."""
+    if failed:
+        return f'<div class="download failed" role="alert"><span>⚠ {escape(text)}</span></div>'
+    if fraction is None:
+        fill, value = '<div class="fill unknown"></div>', ""
+    else:
+        fill, value = f'<div class="fill" style="width: {fraction:.1%}"></div>', f' aria-valuenow="{fraction * 100:.0f}"'
+    return (
+        f'<div class="download"><span>{escape(text)}</span><div class="track" role="progressbar" '
+        f'aria-label="{escape(text)}" aria-valuemin="0" aria-valuemax="100"{value}>{fill}</div></div>'
+    )
 
 
 def progress_css(fraction, slot=None):

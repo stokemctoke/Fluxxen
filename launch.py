@@ -62,7 +62,7 @@ def main():
     host = "0.0.0.0" if args.listen else "127.0.0.1"
     check_port(host, args.port)
 
-    from app import LAUNCH, demo  # loads the models, so the settings above must come first
+    from app import LAUNCH, demo  # starts loading the models, so the settings above must come first
 
     demo.launch(
         server_name=host,

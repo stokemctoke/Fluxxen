@@ -25,7 +25,8 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
 - **Your own LoRAs, found for you.** Give it your Hugging Face token and the FLUX.1 LoRAs on your account appear in
   a drop-down, private ones included.
 - **It suits your graphics card.** From 12 to 32 GB and up, Fluxxen picks the right copy of the model by itself.
-- **You always see progress.** The Stop button and the empty image fill with colour as each step finishes.
+- **You always see progress.** A thin bar shows downloads and the time left. The Stop button and the empty image fill
+  with colour as each step finishes.
 - **A magic wand for prompts.** It turns a few words into a detailed prompt, and Undo brings yours back.
 
 **Try it first:** [Fluxxen on Hugging Face Spaces](https://huggingface.co/spaces/stokemctoke/fluxxen)
@@ -42,8 +43,8 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
 | M2. Setup panel: models, aspect ratios, image count, quality | Done: tested with both models on the Hugging Face Space |
 | M3. Styles and advanced settings | Done: running on the Hugging Face Space, with FLUX.1 Krea added |
 | M4. LoRAs | Done: tested with three LoRAs at once on the Hugging Face Space |
-| M5. Prompt helper | Working on the Hugging Face Space, in review |
-| M6. Local and rented GPU release | In progress: not yet tested on Windows or RunPod |
+| M5. Prompt helper | Done: running on the Hugging Face Space |
+| M6. Local and rented GPU release | In progress: tested on a rented RTX 4090. Not yet tested on RunPod, or on Windows with a graphics card |
 
 ## What works now
 
@@ -79,15 +80,16 @@ You need:
 - about **40 GB of free disk space**, and about 14 GB more for each of Dev and Krea
 - 32 GB of normal memory (RAM) is a sensible amount. We haven't measured the least it can run with.
 
-The first start downloads about 23 GB, so it takes a while. After that it starts much faster. You don't need a
-Hugging Face account unless you want your own LoRAs listed.
+The first start downloads about 23 GB, so it takes a while. The page opens first and shows how far along it is. You can
+press Generate straight away, and your image starts when the download is done. After that it starts much faster. You
+don't need a Hugging Face account unless you want your own LoRAs listed.
 
 ### Windows
 
 1. Update your NVIDIA driver from [nvidia.com/drivers](https://www.nvidia.com/drivers). Fluxxen needs version 580 or newer.
 2. On this page, choose **Code > Download ZIP**. Right-click the ZIP, choose **Extract All**, and open the new folder.
 3. Double-click **install.bat**. If Windows says it protected your PC, choose **More info > Run anyway**.
-4. When it says Fluxxen is installed, double-click **run.bat**. Your browser opens when it's ready.
+4. When it says Fluxxen is installed, double-click **run.bat**. Your browser opens by itself.
 
 To stop Fluxxen, close its black window.
 
@@ -167,9 +169,10 @@ in the machine's log. The user name is `fluxxen`.
 
 This address isn't encrypted, so use a password you don't use anywhere else.
 
-**With Jupyter or SSH instead:** use a plain Ubuntu or Vast.ai base image and paste
-[scripts/vast-setup.sh](scripts/vast-setup.sh) in as the on-start script. Then run this in the terminal and open the
-`.gradio.live` link it prints:
+**With Jupyter or SSH instead:** use a plain Ubuntu or Vast.ai base image, with the same disk size and CUDA version as
+above. Paste the contents of [vast-setup.sh](vast-setup.sh) into the template's on-start script. It installs Fluxxen in
+`/workspace/fluxxen` when the machine starts. When the log says `Fluxxen is installed`, run this in the terminal and
+open the `.gradio.live` link it prints:
 
 ```
 cd /workspace/fluxxen && .venv/bin/python launch.py --share --password your-password

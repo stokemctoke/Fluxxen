@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from . import downloads
 from .models import LORA_BASES
 
 FOLDER = Path(__file__).parent.parent / "loras"
@@ -118,8 +119,8 @@ def find(source):
     )
 
 
-def choose(source, file, weight, download=True):
-    """The chosen LoRA, downloaded if needed."""
+def choose(source, file, weight, download=True, owner=None):
+    """The chosen LoRA, downloaded if needed. Only the job `owner` sees the progress."""
     source, named = parse_source(source)
     found = find(source)
     file = file or named or found.best_file
@@ -136,6 +137,9 @@ def choose(source, file, weight, download=True):
         from huggingface_hub.errors import GatedRepoError
 
         try:
+            downloads.fetch(
+                f"LoRA {source}", [(source, file, found.revision, found.files[file])], owner=owner, token=_token
+            )
             path = hf_hub_download(source, file, revision=found.revision, token=_token)
         except GatedRepoError:
             raise LoraError(f"{source} needs you to accept its terms on Hugging Face, and an HF_TOKEN.") from None
