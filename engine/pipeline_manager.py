@@ -162,7 +162,8 @@ class PipelineManager:
         from huggingface_hub import hf_hub_download
 
         model = MODELS[key]
-        print(f"Loading {model.name} {self.copy}. The first time, this is a large download.", flush=True)
+        here = downloads.is_here(model.repo, model.files[self.copy], model.revision)
+        print(f"{'Loading' if here else 'Downloading'} {model.name} {self.copy}.", flush=True)
         downloads.fetch(model.name, [(model.repo, model.files[self.copy], model.revision, 0)])
         return hf_hub_download(model.repo, model.files[self.copy], revision=model.revision)
 

@@ -3,6 +3,7 @@
 import os
 import re
 import socket
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -586,3 +587,37 @@ def test_stop_works_while_the_models_load(slow_start, monkeypatch):
     app.begin(session)
     runtime.stop_file(session.job).touch()
     assert not app.startup.wait(runtime.stop_file(session.job))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps freed memory this way")
+def test_freed_model_memory_goes_back_to_the_system():
+    # In a process of its own, because the setting lasts. A freed layer must not make Linux keep the next, smaller one.
+    code = """
+import ctypes, sys, launch
+if sys.argv[1] == "fixed":
+    launch.save_memory()
+libc = ctypes.CDLL(None)
+libc.malloc.restype, libc.free.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+class Info(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_size_t) for name in "arena ordblks smblks hblks hblkhd usmblks fsmblks uordblks fordblks keepcost".split()]
+libc.mallinfo2.restype = Info
+libc.free(libc.malloc(ctypes.c_size_t(13_400_000)))
+before = libc.mallinfo2().hblks
+libc.malloc(ctypes.c_size_t(10_000_000))
+print(libc.mallinfo2().hblks - before)  # 1 if it can be given straight back
+"""
+    given_back = {
+        way: subprocess.run([sys.executable, "-c", code, way], cwd=runtime.ROOT, capture_output=True, text=True, check=True).stdout.strip()
+        for way in ("usual", "fixed")
+    }
+    assert given_back == {"usual": "0", "fixed": "1"}
+
+
+def test_download_limits_can_be_overridden(monkeypatch):
+    name = "HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_"
+    for part in ("SIZE", "PERFILE_SIZE", "LIMIT"):
+        monkeypatch.setenv(name + part, "")
+        monkeypatch.delenv(name + part)
+    monkeypatch.setenv(name + "LIMIT", "3gb")
+    launch.save_memory()
+    assert os.environ[name + "SIZE"] == "512mb" and os.environ[name + "LIMIT"] == "3gb"

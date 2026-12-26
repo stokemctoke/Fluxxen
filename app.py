@@ -523,7 +523,6 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
             added_triggers = gr.State([])
         generate_button = gr.Button("Generate", variant="primary", scale=1, min_width=130, elem_id="generate")
         stop_button = gr.Button("Stop", variant="stop", scale=1, min_width=130, visible=False, elem_id="stop")
-    downloads_bar = gr.HTML("", elem_id="downloads", padding=False)
     with gr.Accordion("Setup", open=False, elem_id="setup"):
         model = gr.Radio(
             [(f"{m.name} ({m.licence})", key) for key, m in MODELS.items()], value=DEFAULT_MODEL, label="Model",
@@ -578,6 +577,8 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
             lora_rows.append((source, file, weight, remove, gr.Markdown(elem_classes="lora-hint")))
         trigger_button = gr.Button("Add trigger words to prompt", size="sm", elem_id="add-triggers")
     with gr.Column(elem_id="stage"):
+        # In here, so that it stays in sight when Generate scrolls to the image
+        downloads_bar = gr.HTML("", elem_id="downloads", padding=False)
         result = gr.Image(
             type="filepath", format="png", interactive=False, show_label=False, label="Result", buttons=[],
             elem_id="result",

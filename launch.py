@@ -1,11 +1,31 @@
 """Start Fluxxen on your own or a rented GPU."""
 
 import argparse
+import ctypes
 import os
 import socket
+import sys
 from pathlib import Path
 
 TOKEN_FILE = Path(__file__).parent / "hf_token.txt"
+
+
+def save_memory():
+    """Keep normal memory (RAM) for the models. Without this, a 64 GB machine ran out after a few model switches.
+
+    Low-memory mode copies the models back from the GPU after every image. Linux would keep much of the memory of
+    the old copies, so large blocks are set to go straight back to the system. Downloads also wait in memory to be
+    written, by default up to several GB.
+    """
+    if sys.platform == "linux":
+        large_block, size = -3, 1024 * 1024  # M_MMAP_THRESHOLD in malloc.h
+        try:
+            ctypes.CDLL(None).mallopt(large_block, size)
+        except (OSError, AttributeError):
+            pass  # not the usual C library
+    os.environ.setdefault("HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_SIZE", "512mb")
+    os.environ.setdefault("HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_PERFILE_SIZE", "128mb")
+    os.environ.setdefault("HF_XET_RECONSTRUCTION_DOWNLOAD_BUFFER_LIMIT", "1gb")
 
 
 def check_port(host, port):
@@ -58,6 +78,7 @@ def main():
     if args.models_dir:
         os.environ["HF_HUB_CACHE"] = str(args.models_dir.expanduser().resolve())
     read_token()
+    save_memory()
 
     host = "0.0.0.0" if args.listen else "127.0.0.1"
     check_port(host, args.port)

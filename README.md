@@ -178,6 +178,9 @@ open the `.gradio.live` link it prints:
 cd /workspace/fluxxen && .venv/bin/python launch.py --share --password your-password
 ```
 
+If the machine has port 7860 open, you can use `--listen` in place of `--share`, and open the address next to that port
+in **IP & ports**. Like the one above, it isn't encrypted.
+
 Download the images you want to keep before you destroy a machine. A stopped one still charges for storage.
 
 ## LoRAs
