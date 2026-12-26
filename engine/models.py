@@ -16,6 +16,7 @@ class Model:
     licence: str
     repo: str
     files: dict  # copy name -> file
+    sizes: dict  # copy name -> bytes
     revision: str
     steps: dict  # quality name -> steps
     max_steps: int  # for custom quality

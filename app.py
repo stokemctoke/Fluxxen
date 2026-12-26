@@ -8,8 +8,9 @@ import tempfile
 import time
 import traceback
 import zipfile
+from dataclasses import replace
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
@@ -18,15 +19,16 @@ import gradio as gr
 from PIL import Image
 
 from engine.generate import (
-    MAX_SEED, GenerationRequest, estimate_seconds, generate, generate_placeholder, note_step,
+    MAX_SEED, GenerationRequest, estimate_seconds, generate, generate_placeholder, note_step, split_prompts,
 )
 from engine import downloads, loras, prompt_helper
+from engine.library import ITEMS, Library, LibraryError, free_space
 from engine.metadata import describe, save_png
 from engine.models import DEFAULT_MODEL, MODELS
 from engine.pipeline_manager import PipelineManager
 from engine.presets import (
-    ASPECTS, CUSTOM, DEFAULT_ASPECT, DEFAULT_QUALITY, MAX_IMAGES, MIN_SIDE, MULTIPLE, QUALITIES, guidance_for,
-    size_for, steps_for,
+    ASPECTS, CUSTOM, DEFAULT_ASPECT, DEFAULT_QUALITY, MAX_IMAGES, MAX_TOTAL, MAX_TOTAL_ON_SPACE, MIN_SIDE,
+    MULTIPLE, QUALITIES, guidance_for, size_for, steps_for,
 )
 from engine.styles import STYLES, apply_styles, in_order
 from ui import theme
@@ -41,6 +43,8 @@ if not runtime.DRY_RUN:
         # Everything has to be loaded before the page opens. Elsewhere, see Startup.
         manager.load(DEFAULT_MODEL)
         helper.load()
+library = Library(plan.copy, manager, helper)
+most_images = MAX_TOTAL_ON_SPACE if runtime.ON_SPACE else MAX_TOTAL
 if runtime.is_public_space():
     loras.ignore_token()  # or visitors could use the owner's private LoRAs
 
@@ -113,8 +117,19 @@ def write_on_gpu(prompt, seed):
         return helper.write(prompt, seed)
 
 
-def enhance_prompt(prompt, sources):
-    """A richer version of the prompt, or "" if that didn't work."""
+def enhance_prompt(text, sources):
+    """A richer version of every prompt in the box, or "" if none of them worked."""
+    prompts = split_prompts(text)
+    richer = [enhance_one(prompt, sources) for prompt in prompts]
+    if not all(richer):
+        gr.Warning(
+            "The prompt helper didn't work for every prompt, so some are unchanged." if any(richer)
+            else "The prompt helper didn't work this time, so your prompt is unchanged."
+        )
+    return "\n\n".join(new or old for new, old in zip(richer, prompts)) if any(richer) else ""
+
+
+def enhance_one(prompt, sources):
     if runtime.DRY_RUN:
         time.sleep(1)
         text = f"{prompt}, as the prompt helper would describe it ({random.randint(100, 999)})."
@@ -125,7 +140,6 @@ def enhance_prompt(prompt, sources):
             print(f"Prompt helper failed: {type(error).__name__}: {error}", flush=True)
             text = ""
     if not text:
-        gr.Warning("The prompt helper didn't work this time, so your prompt is unchanged.")
         return ""
     text = prompt_helper.drop_unwanted(text, prompt) or prompt
     return prompt_helper.keep_words(text, prompt, trigger_words(sources))
@@ -136,6 +150,9 @@ def improve(prompt, rewrite, *sources):
     prompt = (prompt or "").strip()
     if not prompt:
         gr.Warning("Type a prompt first.")
+        return
+    if too_many := over_limit(len(split_prompts(prompt))):
+        gr.Warning(too_many)
         return
     own, written = rewrite
     if prompt != written:  # typed or edited since, so start from this
@@ -148,6 +165,10 @@ def improve(prompt, rewrite, *sources):
         yield gr.update(value=text, interactive=True), *wand(), gr.update(visible=True), (own, text)
     else:
         yield gr.update(interactive=True), *wand(), gr.skip(), gr.skip()
+
+
+PANELS = {"styles": "Styles", "loras": "LoRAs", "models": "Models"}
+MANAGE = runtime.can_manage_models()
 
 
 def wand(busy=False):
@@ -223,12 +244,14 @@ def trigger_words(sources):
 
 def add_triggers(prompt, added, *sources):
     """Put the chosen LoRAs' trigger words in the prompt, unless they are there already. Also returns what was added."""
-    prompt, added = (prompt or "").strip(), list(added)
+    added = list(added)
+    prompts = split_prompts(prompt) or [""]
     for trigger in trigger_words(sources):
-        if trigger.lower() not in prompt.lower():
-            prompt = f"{trigger}, {prompt}" if prompt else trigger
+        without = [text for text in prompts if trigger.lower() not in text.lower()]
+        prompts = [f"{trigger}, {text}".removesuffix(", ") if text in without else text for text in prompts]
+        if without:
             added.append(trigger)
-    return prompt, added
+    return "\n\n".join(prompts), added
 
 
 def drop_triggers(prompt, added, *sources):
@@ -240,11 +263,27 @@ def drop_triggers(prompt, added, *sources):
     unused = [trigger for trigger in added if trigger not in kept]
     if not unused:
         return gr.skip(), gr.skip()
-    text = prompt or ""
+    prompts = split_prompts(prompt)
     for trigger in unused:
         words = re.escape(trigger)
-        text = re.sub(rf"(?:^|(?<=, )){words}, |(?:^|, ){words}\s*$", "", text, count=1)
+        prompts = [re.sub(rf"(?:^|(?<=, )){words}, |(?:^|, ){words}\s*$", "", text, count=1) for text in prompts]
+    text = "\n\n".join(prompts)
     return text if text != prompt else gr.skip(), [trigger for trigger in added if trigger in kept]
+
+
+def over_limit(total):
+    """What to say about more images than one click can make, or ""."""
+    return f"That is {total} images, and the most at once is {most_images}. Use fewer prompts or images." if total > most_images else ""
+
+
+def count_images(prompt, count):
+    """The number on Generate, and how it was worked out."""
+    prompts = len(split_prompts(prompt))
+    total = prompts * count
+    note = f"{prompts} prompts × {count} image{'s' * (count > 1)}. A blank line starts a new prompt." if prompts > 1 else ""
+    if too_many := over_limit(total):
+        note = f"⚠ {too_many}"
+    return f"Generate {total}" if total > 1 else "Generate", gr.update(value=note, visible=bool(note))
 
 
 def create(
@@ -252,16 +291,20 @@ def create(
     *lora_values,
 ):
     """Make a batch of images one at a time, updating the page after each."""
-    prompt = (prompt or "").strip()
-    if not prompt:
+    prompts = split_prompts(prompt)
+    if not prompts:
         gr.Warning("Type a prompt first.")
+        return
+    total = len(prompts) * count
+    if too_many := over_limit(total):
+        gr.Warning(too_many)
         return
 
     model = MODELS[model_key]
     size = size_for(aspect, width, height, model.max_megapixels)
     stop_file = runtime.stop_file(session.job)
     steps = steps_for(model, quality, custom_steps)
-    batch = session.start(count, size, f"{model.name} {plan.copy}", steps)
+    batch = session.start(total, size, f"{model.name} {plan.copy}", steps)
 
     if not startup.ready.is_set():
         session.status = "Getting ready. Your image starts by itself after that…"
@@ -281,8 +324,8 @@ def create(
     if len({(lora.source, lora.file) for lora in chosen}) < len(chosen):
         raise gr.Error("The same LoRA is in two slots. Use one slot and raise its weight.", print_exception=False)
 
-    requests = GenerationRequest(
-        prompt=prompt,
+    first = GenerationRequest(
+        prompt=prompts[0],
         model=model.key,
         width=size[0],
         height=size[1],
@@ -292,10 +335,11 @@ def create(
         count=count,
         styles=in_order(styles),
         loras=tuple(chosen),
-    ).each()
+    )
+    requests = [request for prompt in prompts for request in replace(first, prompt=prompt).each()]
 
     for number, request in enumerate(requests, start=1):
-        progress = f"Creating image {number} of {count}" if count > 1 else "Creating"
+        progress = f"Creating image {number} of {total}" if total > 1 else "Creating"
         session.status = f"{progress} with {model.name}…"
         yield render(session)
 
@@ -346,7 +390,7 @@ def render(session):
         gr.update(value=shown and shown["path"], visible=bool(shown) or not batch),
         gr.update(
             value=[(path, None) for path in grid], visible=bool(batch) and not shown,
-            columns=1 if len(grid) < 2 else 2, selected_index=None,
+            columns=batch.columns if batch else 1, selected_index=None,
         ),
         session.status or describe_view(batch, shown),
         gr.update(visible=bool(shown) and batch.slots > 1),
@@ -410,8 +454,80 @@ def step_choices(model_key):
 
 
 def preview_prompt(prompt, styles):
-    prompt = (prompt or "").strip()
-    return gr.update(value=apply_styles(prompt, styles) if prompt else "", visible=bool(styles))
+    final = "\n\n".join(apply_styles(one, styles) for one in split_prompts(prompt))
+    return gr.update(value=final, visible=bool(styles))
+
+
+def setup_label(model_key, aspect, quality, count):
+    """The Setup heading, which says what is chosen even while the panel is closed."""
+    images = f"{count} image{'s' * (count > 1)}"
+    return gr.update(label=f"Setup · {MODELS[model_key].name.split()[-1]} · {aspect} · {quality} · {images}")
+
+
+def list_active(styles, *lora_values):
+    """The styles and LoRAs in use, all ticked. Unticking one removes it."""
+    choices = [(name, f"style:{name}") for name in in_order(styles)]
+    for number in range(0, len(lora_values), 2):
+        source, weight = lora_values[number : number + 2]
+        if (source or "").strip() and weight:
+            choices.append((f"{source.rstrip('/').split('/')[-1]} {weight:.2f}", f"lora:{number // 2}"))
+    return gr.update(choices=choices, value=[value for _, value in choices], visible=bool(choices))
+
+
+def remove_active(kept, styles, *lora_values):
+    """After one was unticked: the styles, and every LoRA slot. A LoRA at weight 0 wasn't listed, so it stays."""
+    slots = [
+        [gr.skip()] * 3 if f"lora:{number}" in kept or not (source and weight) else EMPTY_SLOT
+        for number, (source, weight) in enumerate(zip(lora_values[::2], lora_values[1::2]))
+    ]
+    return [name for name in styles or [] if f"style:{name}" in kept], *[value for slot in slots for value in slot]
+
+
+def show_slots(shown, *sources):
+    """Which LoRA slots are on the page: those opened with Add LoRA, and any that are filled."""
+    shown = sorted({*shown, *(number for number, source in enumerate(sources) if source)}) or [0]
+    return shown, theme.lora_css(shown, loras.MAX_LORAS), gr.update(visible=len(shown) < loras.MAX_LORAS)
+
+
+def close_slot(number, shown, *sources):
+    return show_slots([other for other in shown if other != number], *sources)
+
+
+def add_slot(shown, *sources):
+    free = [number for number in range(loras.MAX_LORAS) if number not in shown]
+    return show_slots([*shown, *free[:1]], *sources)
+
+
+def list_models(seen=None):
+    """The rows of the Models panel, or nothing if they are as they were."""
+    rows = library.rows()
+    space = f"{free_space() / 1e9:.0f} GB"
+    if seen == (rows, space):
+        return gr.skip()
+    updates = []
+    for key in ITEMS:
+        row, same = rows[key], seen and seen[0][key] == rows[key]
+        if same:
+            updates += [gr.skip()] * 5  # so that an open question stays open
+            continue
+        updates += [
+            gr.update(visible=row.visible), theme.model_row(ITEMS[key].name, row.text),
+            gr.update(visible=row.can_download and MANAGE), gr.update(visible=row.can_delete and MANAGE), gr.update(visible=False),
+        ]
+    return (rows, space), f"Free disk space: **{space}**" if MANAGE else "", *updates
+
+
+def ask_delete(key):
+    warning = library.row(ITEMS[key]).warning
+    return gr.update(visible=False), gr.update(visible=True), gr.update(value=warning, visible=bool(warning))
+
+
+def change_models(action, key):
+    try:
+        action(key)
+    except LibraryError as error:
+        gr.Warning(str(error))
+    return list_models()
 
 
 def use_seed(session):
@@ -508,97 +624,129 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     ticker = gr.Timer(0.5, active=False)
     # Downloads can start before any job, except on ZeroGPU, where only a job's LoRAs are left to download.
     download_ticker = ticker if runtime.ON_ZEROGPU else gr.Timer(1)
-    gr.Markdown("# Fluxxen", elem_id="title")
-    with gr.Row(equal_height=True):
-        with gr.Column(scale=5, elem_id="prompt-box"):
-            prompt = gr.Textbox(
-                placeholder="Describe your image. Shift+Enter to generate.", lines=3, max_lines=8, autofocus=True,
-                show_label=False, label="Prompt", container=False, elem_id="prompt",
+    with gr.Row(elem_id="top"):
+        gr.Markdown("# Fluxxen", elem_id="title")
+        with gr.Row(elem_id="openers"):
+            openers = {name: gr.Button(label, size="sm", min_width=0, elem_id=f"open-{name}") for name, label in PANELS.items()}
+    with gr.Row(elem_id="page"):
+        with gr.Column(scale=1, min_width=0, elem_id="main"):
+            with gr.Row(equal_height=True):
+                with gr.Column(scale=5, elem_id="prompt-box"):
+                    prompt = gr.Textbox(
+                        placeholder="Describe your image. A blank line starts another. Shift+Enter to generate.", lines=3, max_lines=8, autofocus=True,
+                        show_label=False, label="Prompt", container=False, elem_id="prompt",
+                    )
+                    with gr.Column(elem_id="prompt-tools"):
+                        # The text is for screen readers and the tooltip. The page shows icons.
+                        wand_button = gr.Button("Improve prompt", size="sm", elem_id="wand", elem_classes="tool")
+                        undo_button = gr.Button("Undo", size="sm", visible=False, elem_id="undo", elem_classes="tool")
+                    rewrite = gr.State(("", ""))
+                    added_triggers = gr.State([])
+                generate_button = gr.Button("Generate", variant="primary", scale=1, min_width=130, elem_id="generate")
+                stop_button = gr.Button("Stop", variant="stop", scale=1, min_width=130, visible=False, elem_id="stop")
+            images_note = gr.Markdown(visible=False, elem_id="images-note")
+            active = gr.CheckboxGroup(
+                [], show_label=False, label="In use. Untick to remove.", container=False, visible=False, elem_id="active",
+                elem_classes="chips",
             )
-            with gr.Column(elem_id="prompt-tools"):
-                # The text is for screen readers and the tooltip. The page shows icons.
-                wand_button = gr.Button("Improve prompt", size="sm", elem_id="wand", elem_classes="tool")
-                undo_button = gr.Button("Undo", size="sm", visible=False, elem_id="undo", elem_classes="tool")
-            rewrite = gr.State(("", ""))
-            added_triggers = gr.State([])
-        generate_button = gr.Button("Generate", variant="primary", scale=1, min_width=130, elem_id="generate")
-        stop_button = gr.Button("Stop", variant="stop", scale=1, min_width=130, visible=False, elem_id="stop")
-    with gr.Accordion("Setup", open=False, elem_id="setup"):
-        model = gr.Radio(
-            [(f"{m.name} ({m.licence})", key) for key, m in MODELS.items()], value=DEFAULT_MODEL, label="Model",
-        )
-        aspect = gr.Radio([*ASPECTS, CUSTOM], value=DEFAULT_ASPECT, label="Aspect Ratio")
-        with gr.Row(visible=False) as custom_size:
-            width = gr.Number(1024, label="Width", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
-            height = gr.Number(1024, label="Height", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
-        with gr.Row():
-            quality = gr.Radio(step_choices(DEFAULT_MODEL), value=DEFAULT_QUALITY, label="Steps", scale=3)
-            count = gr.Radio(list(range(1, MAX_IMAGES + 1)), value=1, label="Images", scale=2)
-        custom_steps = gr.Slider(
-            1, MODELS[DEFAULT_MODEL].max_steps, value=MODELS[DEFAULT_MODEL].steps[DEFAULT_QUALITY], step=1,
-            label="Number of steps", visible=False, elem_id="steps",
-        )
-        with gr.Row():
-            random_seed = gr.Checkbox(True, label="Random seed", info="Untick to repeat an image or compare settings")
-            seed = gr.Number(0, label="Seed", precision=0, minimum=0, maximum=MAX_SEED, visible=False, elem_id="seed")
-            guidance = gr.Slider(
-                1, 10, value=3.5, step=0.1, label="Guidance", info="How closely to follow the prompt",
-                visible=MODELS[DEFAULT_MODEL].guidance_range is not None, elem_id="guidance",
+            first_label = setup_label(DEFAULT_MODEL, DEFAULT_ASPECT, DEFAULT_QUALITY, 1)["label"]
+            with gr.Accordion(first_label, open=False, elem_id="setup") as setup:
+                model = gr.Radio(
+                    [(f"{m.name} ({m.licence})", key) for key, m in MODELS.items()], value=DEFAULT_MODEL, label="Model",
+                )
+                aspect = gr.Radio([*ASPECTS, CUSTOM], value=DEFAULT_ASPECT, label="Aspect Ratio")
+                with gr.Row(visible=False) as custom_size:
+                    width = gr.Number(1024, label="Width", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
+                    height = gr.Number(1024, label="Height", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
+                with gr.Row():
+                    quality = gr.Radio(step_choices(DEFAULT_MODEL), value=DEFAULT_QUALITY, label="Steps", scale=3)
+                    count = gr.Radio(list(range(1, MAX_IMAGES + 1)), value=1, label="Images", scale=2)
+                custom_steps = gr.Slider(
+                    1, MODELS[DEFAULT_MODEL].max_steps, value=MODELS[DEFAULT_MODEL].steps[DEFAULT_QUALITY], step=1,
+                    label="Number of steps", visible=False, elem_id="steps",
+                )
+                with gr.Row():
+                    random_seed = gr.Checkbox(True, label="Random seed", info="Untick to repeat an image or compare settings")
+                    seed = gr.Number(0, label="Seed", precision=0, minimum=0, maximum=MAX_SEED, visible=False, elem_id="seed")
+                    guidance = gr.Slider(
+                        1, 10, value=3.5, step=0.1, label="Guidance", info="How closely to follow the prompt",
+                        visible=MODELS[DEFAULT_MODEL].guidance_range is not None, elem_id="guidance",
+                    )
+                setup_note = gr.Markdown(
+                    describe_setup(DEFAULT_MODEL, DEFAULT_ASPECT, None, None, DEFAULT_QUALITY, None)[0], elem_id="setup-note"
+                )
+            with gr.Column(elem_id="stage"):
+                # In here, so that it stays in sight when Generate scrolls to the image
+                downloads_bar = gr.HTML("", elem_id="downloads", padding=False)
+                result = gr.Image(
+                    type="filepath", format="png", interactive=False, show_label=False, label="Result", buttons=[],
+                    elem_id="result",
+                )
+                grid = gr.Gallery(
+                    label="Batch", show_label=False, format="png", columns=2, object_fit="contain", allow_preview=False,
+                    interactive=False, visible=False, buttons=[], elem_id="batch",
+                )
+                info = gr.Markdown(elem_id="info")
+                with gr.Row(elem_id="actions"):
+                    back = gr.Button("Back to batch", size="sm", visible=False, elem_id="back")
+                    full_size = gr.Button("Full size", size="sm", visible=False, elem_id="full-size")
+                    seed_button = gr.Button("Use seed", size="sm", visible=False, elem_id="use-seed")
+                    reuse = gr.Button("Reuse settings", size="sm", visible=False, elem_id="reuse")
+                    download = gr.DownloadButton("Download", size="sm", visible=False, elem_id="download")
+                    download_batch = gr.DownloadButton("Download batch", size="sm", visible=False, elem_id="download-batch")
+            strip = gr.Gallery(
+                label="History", show_label=False, format="png", columns=8, fit_columns=False, height="auto", object_fit="cover", allow_preview=False,
+                interactive=False, visible=False, buttons=[], elem_id="history",
             )
-        setup_note = gr.Markdown(
-            describe_setup(DEFAULT_MODEL, DEFAULT_ASPECT, None, None, DEFAULT_QUALITY, None)[0], elem_id="setup-note"
-        )
-    with gr.Accordion("Styles", open=False, elem_id="styles-panel"):
-        styles = gr.CheckboxGroup(list(STYLES), show_label=False, label="Styles", container=False, elem_id="styles")
-        final_prompt = gr.Textbox(
-            label="Final prompt", interactive=False, visible=False, lines=2, max_lines=6, elem_id="final-prompt"
-        )
-    with gr.Accordion("LoRAs", open=False, elem_id="loras-panel"):
-        own_loras = [*loras.local_files(), *loras.my_loras()]
-        gr.Markdown(
-            f"{'Choose one of yours, or type' if own_loras else 'Type'} a Hugging Face LoRA made for FLUX.1 as "
-            "`owner/name`. Links work too.",
-            elem_id="loras-note",
-        )
-        lora_rows = []
-        for number in range(1, loras.MAX_LORAS + 1):
-            with gr.Row(elem_classes="lora"):
-                source = gr.Dropdown(
-                    own_loras, value=None, label=f"LoRA {number}", allow_custom_value=True, scale=5, min_width=260,
+
+        with gr.Column(scale=0, min_width=0, elem_id="side"):
+            close_button = gr.Button("Close panel", size="sm", elem_id="close-panel", elem_classes="tool")
+            with gr.Column(elem_id="styles-panel", elem_classes="side-panel"):
+                gr.Markdown("## Styles")
+                styles = gr.CheckboxGroup(list(STYLES), show_label=False, label="Styles", container=False, elem_id="styles", elem_classes="chips")
+                final_prompt = gr.Textbox(
+                    label="Final prompt", interactive=False, visible=False, lines=2, max_lines=10, elem_id="final-prompt"
                 )
-                # Custom values, because the page can still send the old file just after a slot is emptied.
-                file = gr.Dropdown(
-                    [], value=None, label="File", visible=False, allow_custom_value=True, scale=4, min_width=220,
+            with gr.Column(elem_id="loras-panel", elem_classes="side-panel"):
+                gr.Markdown("## LoRAs")
+                own_loras = [*loras.local_files(), *loras.my_loras()]
+                gr.Markdown(
+                    f"{'Choose one of yours, or type' if own_loras else 'Type'} a Hugging Face LoRA made for FLUX.1 as "
+                    "`owner/name`. Links work too.",
+                    elem_id="loras-note",
                 )
-                weight = gr.Slider(
-                    -loras.MAX_WEIGHT, loras.MAX_WEIGHT, value=1.0, step=0.05, label="Weight", scale=3, min_width=200,
-                )
-                remove = gr.Button("Remove", size="sm", min_width=90, visible=False, elem_classes="remove")
-            lora_rows.append((source, file, weight, remove, gr.Markdown(elem_classes="lora-hint")))
-        trigger_button = gr.Button("Add trigger words to prompt", size="sm", elem_id="add-triggers")
-    with gr.Column(elem_id="stage"):
-        # In here, so that it stays in sight when Generate scrolls to the image
-        downloads_bar = gr.HTML("", elem_id="downloads", padding=False)
-        result = gr.Image(
-            type="filepath", format="png", interactive=False, show_label=False, label="Result", buttons=[],
-            elem_id="result",
-        )
-        grid = gr.Gallery(
-            label="Batch", show_label=False, format="png", columns=2, object_fit="contain", allow_preview=False,
-            interactive=False, visible=False, buttons=[], elem_id="batch",
-        )
-        info = gr.Markdown(elem_id="info")
-        with gr.Row(elem_id="actions"):
-            back = gr.Button("Back to batch", size="sm", visible=False, elem_id="back")
-            full_size = gr.Button("Full size", size="sm", visible=False, elem_id="full-size")
-            seed_button = gr.Button("Use seed", size="sm", visible=False, elem_id="use-seed")
-            reuse = gr.Button("Reuse settings", size="sm", visible=False, elem_id="reuse")
-            download = gr.DownloadButton("Download", size="sm", visible=False, elem_id="download")
-            download_batch = gr.DownloadButton("Download batch", size="sm", visible=False, elem_id="download-batch")
-    strip = gr.Gallery(
-        label="History", show_label=False, format="png", columns=8, fit_columns=False, height="auto", object_fit="cover", allow_preview=False,
-        interactive=False, visible=False, buttons=[], elem_id="history",
-    )
+                shown_slots = gr.State([0])
+                slot_style = gr.HTML(theme.lora_css([0], loras.MAX_LORAS), elem_id="slot-style", padding=False)
+                lora_rows = []
+                for number in range(1, loras.MAX_LORAS + 1):
+                    with gr.Column(elem_id=f"lora-{number}", elem_classes="lora"):
+                        source = gr.Dropdown(own_loras, value=None, label=f"LoRA {number}", allow_custom_value=True)
+                        # Custom values, because the page can still send the old file just after a slot is emptied.
+                        file = gr.Dropdown([], value=None, label="File", visible=False, allow_custom_value=True)
+                        weight = gr.Slider(-loras.MAX_WEIGHT, loras.MAX_WEIGHT, value=1.0, step=0.05, label="Weight")
+                        hint = gr.Markdown(elem_classes="lora-hint")
+                        remove = gr.Button("Remove", size="sm", visible=False, elem_classes="remove")
+                    lora_rows.append((source, file, weight, remove, hint))
+                with gr.Row(elem_id="lora-buttons"):
+                    add_button = gr.Button("Add LoRA", size="sm", min_width=100)
+                    trigger_button = gr.Button("Add trigger words", size="sm", min_width=140)
+            with gr.Column(elem_id="models-panel", elem_classes="side-panel"):
+                gr.Markdown("## Models")
+                seen_models = gr.State()
+                disk = gr.Markdown(elem_id="disk")
+                model_rows = {}
+                for key in ITEMS:
+                    with gr.Column(visible=False, elem_classes="model") as row:
+                        text = gr.HTML(padding=False)
+                        get_button = gr.Button("Download", size="sm", visible=False)
+                        delete_button = gr.Button("Delete", size="sm", visible=False)
+                        with gr.Column(visible=False) as question:
+                            warning = gr.Markdown(visible=False, elem_classes="model-warning")
+                            with gr.Row():
+                                sure_button = gr.Button(f"Delete {ITEMS[key].size / 1e9:.1f} GB", size="sm", min_width=100, elem_classes="sure")
+                                keep_button = gr.Button("Keep", size="sm", min_width=80)
+                    model_rows[key] = row, text, get_button, delete_button, question, warning, sure_button, keep_button
+                gr.Markdown("The model in use can't be deleted. Make an image with another one first." if MANAGE else "", visible=MANAGE, elem_id="models-note")
 
     view = [result, grid, info, back, full_size, seed_button, reuse, download, download_batch, strip, batch_style]
     controls = [
@@ -627,6 +775,12 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
         [control.change for control in sizing], describe_setup, sizing, [setup_note, custom_size, custom_steps],
         queue=False, **quick,
     )
+    summary = [model, aspect, quality, count]
+    gr.on([control.change for control in summary], setup_label, summary, setup, queue=False, **quick)
+    gr.on(
+        [prompt.change, count.change], count_images, [prompt, count], [generate_button, images_note],
+        trigger_mode="always_last", queue=False, **quick,
+    )
     # `input` is only the visitor's own choice, so that Reuse settings isn't overwritten by the defaults.
     model.change(lambda key: gr.update(choices=step_choices(key)), model, quality, queue=False, **quick)
     model.input(model_controls, model, [custom_steps, guidance], queue=False, **quick)
@@ -638,16 +792,46 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     undo_button.click(undo_improve, rewrite, [prompt, undo_button, rewrite], queue=False, **quick)
     random_seed.change(lambda on: gr.update(visible=not on), random_seed, seed, queue=False, **quick)
     lora_sources = [row[0] for row in lora_rows]
-    for source, file, weight, remove, hint in lora_rows:
+    slots_view = [shown_slots, slot_style, add_button]
+    for number, (source, file, weight, remove, hint) in enumerate(lora_rows):
         # `file` is passed so that Reuse settings keeps the file it restored.
         source.change(look_up_lora, [source, file], [file, hint, remove], queue=False, **quick)
         source.change(
             drop_triggers, [prompt, added_triggers, *lora_sources], [prompt, added_triggers], queue=False, **quick,
         )
-        remove.click(lambda: EMPTY_SLOT, None, [source, file, weight], queue=False, **quick)
+        # Only the slot that was removed closes. An empty one opened with Add LoRA stays.
+        remove.click(lambda: EMPTY_SLOT, None, [source, file, weight], queue=False, **quick).then(
+            partial(close_slot, number), [shown_slots, *lora_sources], slots_view, queue=False, **quick,
+        )
     trigger_button.click(
         add_triggers, [prompt, added_triggers, *lora_sources], [prompt, added_triggers], queue=False, **quick,
     )
+    gr.on([source.change for source in lora_sources], show_slots, [shown_slots, *lora_sources], slots_view, queue=False, **quick)
+    add_button.click(add_slot, [shown_slots, *lora_sources], slots_view, queue=False, **quick)
+
+    in_use = [styles, *[control for source, _, weight, *_ in lora_rows for control in (source, weight)]]
+    gr.on([control.change for control in in_use], list_active, in_use, active, trigger_mode="always_last", queue=False, **quick)
+    active.input(
+        remove_active, [active, *in_use], [styles, *[control for row in lora_rows for control in row[:3]]], queue=False, **quick,
+    )
+
+    # The panels open in the browser alone, so it is instant and what is typed in them stays.
+    for name, button in openers.items():
+        button.click(None, js=f"() => window.fluxxenPanel('{name}')")
+    close_button.click(None, js="() => window.fluxxenPanel('')")
+    models_ticker = gr.Timer(2, active=False)  # for downloads that finish and models that are swapped
+    models_view = [seen_models, disk, *[part for row in model_rows.values() for part in row[:5]]]
+    openers["models"].click(list_models, None, models_view, queue=False, **quick)
+    openers["models"].click(lambda: gr.update(active=True), None, models_ticker, queue=False, **quick)
+    models_ticker.tick(list_models, seen_models, models_view, queue=False, **quick)
+    if MANAGE:  # otherwise the page has no way to ask for it
+        for key, (_, _, get_button, delete_button, question, warning, sure_button, keep_button) in model_rows.items():
+            get_button.click(partial(change_models, library.download, key), None, models_view, queue=False, **quick)
+            delete_button.click(partial(ask_delete, key), None, [delete_button, question, warning], queue=False, **quick)
+            keep_button.click(
+                lambda: (gr.update(visible=True), gr.update(visible=False)), None, [delete_button, question], queue=False, **quick,
+            )
+            sure_button.click(partial(change_models, library.delete, key), None, models_view, queue=False, **quick)
     seed_button.click(use_seed, session, [random_seed, seed], queue=False, **quick)
     reuse.click(reuse_settings, session, [*controls, added_triggers], queue=False, **quick)
     grid.select(open_from_grid, session, view, queue=False, **quick)

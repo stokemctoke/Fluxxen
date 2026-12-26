@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import RLock
 
 from . import downloads
+from .library import checkpoint
 from .models import CONFIG, MODELS, SHARED
 
 
@@ -152,23 +153,11 @@ class PipelineManager:
             shared["repo"], shared["revision"], f"{downloads.SHARED_PARTS}/{family}",
             lambda file: file.startswith(parts), last="model_index.json",
         )
-        checkpoints = [self._file(key) for key in keys]
-        if not all(downloads.is_here(file) for file in checkpoints):
-            try:
-                checkpoints = [self._with_size(file) for file in checkpoints]
-            except Exception as error:
-                print(f"Could not check the size: {type(error).__name__}", flush=True)
+        checkpoints = [checkpoint(key, self.copy) for key in keys]
         downloads.fetch(" and ".join([*(MODELS[key].name for key in keys), "text encoders"]), files + checkpoints)
 
-    def _file(self, key):
-        model = MODELS[key]
-        return downloads.File(model.repo, model.files[self.copy], model.revision, downloads.CHECKPOINTS)
-
-    def _with_size(self, file):
-        return downloads.files_in(file.repo, file.revision, file.folder, lambda name: name == file.name, last=file.name)[0]
-
     def _download(self, key):
-        model, file = MODELS[key], self._file(key)
+        model, file = MODELS[key], checkpoint(key, self.copy)
         print(f"{'Loading' if downloads.is_here(file) else 'Getting'} {model.name} {self.copy}.", flush=True)
         downloads.fetch(model.name, [file])
         return str(file.path)

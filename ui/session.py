@@ -28,6 +28,11 @@ class Batch:
     def slots(self):
         return len(self.items) + self.waiting
 
+    @property
+    def columns(self):
+        """How wide a grid shows the batch best."""
+        return next((columns for columns in (1, 2, 3) if self.slots <= columns**2), 4)
+
 
 @dataclass
 class Session:
@@ -38,7 +43,7 @@ class Session:
     status: str = ""
 
     def items(self):
-        """Every image in history order: newest batch first, then 1 to 4 within it."""
+        """Every image in history order: newest batch first, then in order within it."""
         return [item for batch in self.batches for item in batch.items]
 
     def start(self, count, size, model_name, steps=0):

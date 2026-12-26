@@ -9,4 +9,8 @@ aspects:
 # The number of steps for each quality is set per model, in models.yaml.
 qualities: [Speed, Balanced, Quality]
 default_quality: Balanced
-max_images: 4
+max_images: 4  # for each prompt
+
+# The most images one click can make, over all its prompts. Visitors to a Space have little GPU time.
+max_total: 16
+max_total_on_space: 4

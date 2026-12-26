@@ -5,10 +5,19 @@ import re
 from . import downloads
 from .models import PROMPT_HELPER
 
+FOLDER = f"{downloads.HELPER}/{PROMPT_HELPER['repo'].split('/')[-1]}"
 MAX_TOKENS = 170  # about 120 words, which leaves room for styles in what Schnell can read
 
 # ZeroGPU time for one prompt, including moving the model to the GPU. A guess until measured.
 SECONDS = 15
+
+
+def download():
+    wanted = (".json", ".jinja", ".txt", ".safetensors")
+    files = downloads.files_in(
+        PROMPT_HELPER["repo"], PROMPT_HELPER["revision"], FOLDER, lambda file: file.endswith(wanted), last="config.json",
+    )
+    downloads.fetch("the prompt helper", files)
 
 
 class PromptHelper:
@@ -21,18 +30,15 @@ class PromptHelper:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        repo, revision = PROMPT_HELPER["repo"], PROMPT_HELPER["revision"]
-        folder = f"{downloads.HELPER}/{repo.split('/')[-1]}"
         print("Loading the prompt helper. The first time, this is a large download.", flush=True)
-        wanted = (".json", ".jinja", ".txt", ".safetensors")
-        downloads.fetch(
-            "the prompt helper",
-            downloads.files_in(repo, revision, folder, lambda file: file.endswith(wanted), last="config.json"),
-        )
-        path = downloads.MODELS_DIR / folder
+        download()
+        path = downloads.MODELS_DIR / FOLDER
         with downloads.working("Loading the prompt helper"):
             self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
             self.model = AutoModelForCausalLM.from_pretrained(path, local_files_only=True, dtype=torch.bfloat16).eval()
+
+    def unload(self):
+        self.model = self.tokenizer = None
 
     def write(self, prompt, seed, device="cuda"):
         import torch

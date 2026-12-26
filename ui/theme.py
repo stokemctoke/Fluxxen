@@ -1,6 +1,7 @@
 """Colours, fonts and page scripts."""
 
 from html import escape
+from math import ceil
 from urllib.parse import quote
 
 import gradio as gr
@@ -68,6 +69,34 @@ css = f"""
 .gradio-container {{ width: 100% !important; max-width: 1100px !important; margin: 0 auto !important; }}
 #title h1 {{ font-family: 'Space Grotesk', sans-serif; font-size: 1.1rem; font-weight: 600;
   letter-spacing: .14em; text-transform: uppercase; color: {TEXT}; margin: 0; }}
+/* The side panel. The page's root says which one is open, if any. On a narrow screen it goes below the images. */
+#top {{ align-items: center; justify-content: space-between; }}
+#top > * {{ flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; }}
+#openers {{ gap: 8px; flex-wrap: nowrap; }}
+#top > #openers {{ width: max-content !important; }}
+#openers button {{ flex: 0 0 auto; width: auto; border: 1px solid #4A4A4A; }}
+#page {{ flex-wrap: nowrap; align-items: flex-start; }}
+#main {{ flex: 1 1 0 !important; min-width: 0 !important; }}
+#side {{ display: none; flex: 0 0 340px !important; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; flex-wrap: nowrap;
+  padding: 14px; border-radius: 6px; background: {PANEL}; scroll-margin: 12px; }}
+.side-panel h2 {{ font-size: 1.05rem; margin: 0; min-height: 36px; line-height: 36px; }}
+#close-panel {{ position: absolute; top: 14px; right: 14px; z-index: 2; --icon: url("{icon('<path d="M6 6l12 12M18 6 6 18"/>')}"); }}
+@media (max-width: 860px) {{
+  #page {{ flex-direction: column; align-items: stretch; }}
+  #main, #side {{ flex: 0 0 auto !important; width: 100%; }}
+  /* Tall enough to scroll to before its contents arrive. Not in vh, because of the growing frame described below. */
+  #side {{ position: relative; top: 0; max-height: none; min-height: calc(var(--screen-height, 900px) * .8); }}
+}}
+#setup > button {{ text-align: left; }}
+#images-note p {{ font-size: .85rem; color: {MUTED}; }}
+.model {{ gap: 8px; padding-top: 12px; border-top: 1px solid #4A4A4A; }}
+.model .html-container {{ padding: 0; }}
+.model .name {{ color: {TEXT}; }}
+.model .state {{ font-size: .85rem; color: {MUTED}; }}
+.model button {{ align-self: flex-start; border: 1px solid #4A4A4A; background: {BACKGROUND}; width: auto; }}
+.model .sure {{ color: {WARNING}; border-color: {WARNING}; }}
+.model-warning p {{ font-size: .85rem; color: {WARNING}; }}
+#models-note p {{ font-size: .85rem; color: {MUTED}; }}
 #prompt textarea {{ font-size: 1.1rem; line-height: 1.5; padding-right: 60px; }}
 /* Icons in the corner of the prompt box, with their names as tooltips. */
 #prompt-box {{ position: relative; }}
@@ -119,33 +148,37 @@ css = f"""
 #batch .thumbnail-item img {{ width: auto; height: auto; max-width: 100%; object-fit: contain;
   max-height: calc(var(--tallest) / var(--rows, 1)); border: {BATCH_BORDER} solid var(--batch, transparent);
   border-radius: 4px; }}
+#history .grid-wrap {{ height: auto; min-height: 0; max-height: none; }}
 #history .thumbnail-item {{ border: {THUMBNAIL_BORDER} solid transparent; box-shadow: none; }}
 @keyframes fluxxen-wait {{ 50% {{ opacity: .45; }} }}
 @media (prefers-reduced-motion: reduce) {{ #batch img, .tool.busy, .download .fill {{ animation: none !important; }} }}
-#batch-style, #progress-style {{ position: absolute; height: 0; overflow: hidden; }}
+#batch-style, #progress-style, #slot-style {{ position: absolute; height: 0; overflow: hidden; }}
 #fluxxen-full {{ position: fixed; inset: 0; z-index: 9999; overflow: auto; display: flex; background: {BACKGROUND}; }}
 #fluxxen-full img {{ margin: auto; max-width: none; flex: none; cursor: zoom-out; }}
 #setup input[type=radio]:checked {{ background-color: {ACCENT_2} !important; border-color: {ACCENT_2} !important; }}
 #setup input[type=number], #final-prompt textarea {{ background: {BACKGROUND}; }}
 #setup-note p {{ font-family: 'JetBrains Mono', monospace; font-size: .85rem; color: {WARNING}; }}
 #loras-note p, .lora-hint p {{ font-size: .85rem; color: {MUTED}; }}
-.lora-hint {{ padding: 0 12px; }}
 .lora-hint:not(:has(p)) {{ display: none; }}
 #loras-panel .wrap:has(> .wrap-inner), #loras-panel input[type=number] {{ background: {BACKGROUND}; }}
-.lora .remove {{ align-self: flex-end; flex: 0 0 auto; border: 1px solid #4A4A4A; }}
-#add-triggers {{ align-self: flex-start; max-width: 260px; border: 1px solid #4A4A4A; }}
+.lora {{ gap: 8px; padding-bottom: 12px; border-bottom: 1px solid #4A4A4A; }}
+.lora .block {{ padding-left: 0; padding-right: 0; }}
+.lora .remove {{ align-self: flex-start; width: auto; border: 1px solid #4A4A4A; background: {BACKGROUND}; }}
+#lora-buttons button {{ border: 1px solid #4A4A4A; background: {BACKGROUND}; }}
 #info {{ align-self: center; }}
 #info p {{ font-family: 'JetBrains Mono', monospace; font-size: .85rem; color: {MUTED}; }}
 #actions {{ gap: 8px; flex-wrap: wrap; }}
 #actions:not(:has(button)) {{ display: none; }}
 #actions button {{ flex: 0 1 auto; min-width: 110px; }}
 /* Styles look like chips. The real checkboxes stay in place for keyboards and screen readers. */
-#styles label {{ border: 1px solid #4A4A4A; border-radius: 999px; padding: 6px 14px; background: {BACKGROUND}; cursor: pointer; }}
-#styles label:hover {{ border-color: {MUTED}; }}
-#styles label:has(input:checked) {{ border-color: {ACCENT_2}; color: {ACCENT_2}; }}
-#styles label:has(input:focus-visible) {{ outline: 2px solid {ACCENT}; outline-offset: 2px; }}
-#styles label input {{ position: absolute; opacity: 0; }}
-#styles label span {{ margin: 0; }}
+.chips label {{ border: 1px solid #4A4A4A; border-radius: 999px; padding: 6px 14px; background: {BACKGROUND}; cursor: pointer; }}
+.chips label:hover {{ border-color: {MUTED}; }}
+.chips label:has(input:checked) {{ border-color: {ACCENT_2}; color: {ACCENT_2}; }}
+.chips label:has(input:focus-visible) {{ outline: 2px solid {ACCENT}; outline-offset: 2px; }}
+.chips label input {{ position: absolute; opacity: 0; }}
+.chips label span {{ margin: 0; }}
+#active label {{ padding: 3px 12px; font-size: .85rem; }}
+#active label::after {{ content: "×" / ""; margin-left: 6px; color: {MUTED}; }}
 :focus-visible {{ outline: 2px solid {ACCENT} !important; outline-offset: 2px; }}
 """
 
@@ -161,7 +194,7 @@ def batch_css(session):
             rules.append(f"#history .gallery-item:nth-child({position}) .thumbnail-item {{ border-color: {colour} !important;{outline} }}")
     if session.batch:
         colour = BATCH_COLOURS[session.batch.colour % len(BATCH_COLOURS)]
-        rules.append(f"#stage {{ --batch: {colour}; --rows: {2 if session.batch.slots > 2 else 1}; }}")
+        rules.append(f"#stage {{ --batch: {colour}; --rows: {ceil(session.batch.slots / session.batch.columns) or 1}; }}")
         waiting = f"#batch .gallery-item:nth-child(n+{len(session.batch.items) + 1})"
         rules.append(f"{waiting} {{ pointer-events: none; }}")
         # An empty slot fills like Stop does, in a softer shade with a bright edge. --slot is how much is done.
@@ -174,6 +207,16 @@ def batch_css(session):
     if running := session.running():
         rules.append(f"#stop {{ --job: {BATCH_COLOURS[running.colour % len(BATCH_COLOURS)]}; }}")
     return f"<style>{' '.join(rules)}</style>"
+
+
+def lora_css(shown, most):
+    """Hide the LoRA slots that aren't open. They stay on the page, so that Reuse settings can fill them."""
+    hidden = ", ".join(f"#lora-{number + 1}" for number in range(most) if number not in shown)
+    return f"<style>{hidden} {{ display: none; }}</style>" if hidden else ""
+
+
+def model_row(name, state):
+    return f'<div class="name">{escape(name)}</div><div class="state">{escape(state)}</div>'
 
 
 def download_bar(text, fraction=None, failed=False):
@@ -201,7 +244,20 @@ def progress_css(fraction, slot=None):
 
 # Dark mode keeps the palette the same everywhere, including when the app is embedded.
 # Enter adds a line to the prompt. Shift+Enter, or Ctrl or Cmd with Enter, generates.
-head = """
+head = f"""
+<style>
+/* Here because Gradio puts its own container in front of every rule in `css`, and these start above it. */
+/* Gradio hides what sticks out in a way that would stop the side panel from staying in view. */
+.gradio-container {{ overflow: clip visible !important; }}
+:root[data-panel] .gradio-container {{ max-width: 1440px !important; }}
+.side-panel {{ display: none !important; }}
+:root[data-panel] #side {{ display: flex !important; }}
+:root[data-panel=styles] #styles-panel, :root[data-panel=loras] #loras-panel, :root[data-panel=models] #models-panel {{
+  display: flex !important; }}
+:root[data-panel=styles] #open-styles, :root[data-panel=loras] #open-loras, :root[data-panel=models] #open-models {{
+  border-color: {ACCENT_2} !important; color: {ACCENT_2} !important; }}
+</style>
+""" + """
 <script>
 (() => {
   const url = new URL(window.location.href);
@@ -225,6 +281,16 @@ head = """
     setTimeout(() => document.querySelector("#stage")?.scrollIntoView(
       { block: "nearest", behavior: calm ? "auto" : "smooth" }), 300);
   });
+  // Open a side panel, or close it if it is open already.
+  window.fluxxenPanel = (name) => {
+    const root = document.documentElement;
+    if (!name || root.dataset.panel === name) delete root.dataset.panel;
+    else root.dataset.panel = name;
+    document.querySelectorAll("#openers button").forEach((button) =>
+      button.setAttribute("aria-expanded", button.id === `open-${root.dataset.panel}`));
+    if (!matchMedia("(max-width: 860px)").matches) return;
+    document.querySelector(root.dataset.panel ? "#side" : "#top")?.scrollIntoView({ block: "start" });
+  };
   // The image at its real size, scrolling if it is bigger than the screen. Click or Esc closes it.
   window.fluxxenFullSize = () => {
     const source = document.querySelector("#result img");

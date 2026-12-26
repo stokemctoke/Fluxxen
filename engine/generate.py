@@ -1,5 +1,6 @@
 """Turn a request into images."""
 
+import re
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -52,6 +53,11 @@ def estimate_seconds(request, stop_file=None, steps_file=None):
     step_time = MODELS[request.model].seconds_per_step * max(megapixels, 0.5) ** 1.5
     step_time *= 1 + LORA_SLOWDOWN * len(request.loras)
     return round(OVERHEAD_SECONDS + LORA_SECONDS * len(request.loras) + request.steps * step_time + 1)
+
+
+def split_prompts(text):
+    """The separate prompts in the box. A blank line starts a new one."""
+    return [prompt.strip() for prompt in re.split(r"\n\s*\n", text or "") if prompt.strip()]
 
 
 def note_step(steps_file):

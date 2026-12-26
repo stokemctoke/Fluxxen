@@ -49,6 +49,9 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
 ## What works now
 
 - Type a prompt and press **Shift+Enter** or **Generate**. **Enter** adds a new line.
+- **Several prompts at once:** leave a blank line between them. Each gets the number of images chosen in Setup, and
+  Generate shows the total. The most at once is 16, or 4 on a Hugging Face Space. Both limits are in
+  [config/presets.yaml](config/presets.yaml).
 - The **magic wand** in the prompt box rewrites a short prompt with more detail, using a small language model
   (Qwen3.5-2B). Edit the result, click again for another version of your own words, or undo it. The model and its
   instructions are in [config/models.yaml](config/models.yaml).
@@ -61,12 +64,16 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
   - **Aspect Ratio:** square, portrait, landscape, or a custom size up to 2 megapixels.
   - **Steps:** Speed, Balanced, Quality or Custom. The first three are 2, 4 and 8 steps for Schnell, and 20, 28 and 50
     for Dev and Krea. Custom goes up to 12 for Schnell and 60 for the others.
-  - **Images:** 1 to 4. A batch fills a grid one image at a time, each with its own seed. Click one to open it.
+  - **Images:** 1 to 4 for each prompt. A batch fills a grid one image at a time, each with its own seed. Click one to open it.
   - **Seed and guidance:** fix the seed to repeat an image. Guidance is only for Dev and Krea.
+- **Styles**, **LoRAs** and **Models** open in a panel beside the image, or below it on a phone. The styles and LoRAs in
+  use are listed under the prompt. Click one to remove it.
 - **Styles** adds a look to your prompt, such as Cinematic or Watercolour. Choose several to combine them, and see
   the final prompt before you generate. To add your own, edit [config/styles.json](config/styles.json).
-- **LoRAs** adds up to three FLUX.1 LoRAs, each with a weight from -2 to 2 (see below). **Remove**
-  empties a slot. With your Hugging Face token, **your own LoRAs are found and listed for you**.
+- **LoRAs** adds up to three FLUX.1 LoRAs, each with a weight from -2 to 2 (see below). **Add LoRA** opens
+  another slot, and **Remove** empties one. With your Hugging Face token, **your own LoRAs are found and listed for you**.
+- **Models** lists each model with its size and whether it is downloaded, and shows the free disk space. **Download**
+  gets one ahead of time, and **Delete** frees the space. See [Where models are kept](#where-models-are-kept).
 - **Use seed** copies an image's seed. **Reuse settings** brings back everything used to make it.
 - **History** puts a coloured border round images made together. The colours are `BATCH_COLOURS` in
   [ui/theme.py](ui/theme.py).
@@ -136,13 +143,16 @@ Everything is in the `models` folder, laid out like the one in Stable Diffusion 
 | `models/Shared` | Text encoders and VAE, which all the models use |
 | `models/Prompt-helper` | The magic wand's language model |
 
-- **To free space,** stop Fluxxen and delete a model's file. It is downloaded again if you choose that model.
+- **To free space,** open **Models** and press **Delete**. The model is downloaded again if you choose it later. The
+  model in use can't be deleted: make an image with another one first.
+- **On a page others can reach,** Download and Delete are hidden: on Spaces, with `--share`, and with `--listen` when there
+  is no password.
 - **If you have a model already,** put it in `models/Stable-diffusion` with the file name given in
   [config/models.yaml](config/models.yaml). Fluxxen uses your file as it is, and never replaces it.
 - **To share models with Forge,** start with `--models-dir` and the path of Forge's own `models` folder.
 - **Downloads from an older version** are found and reused. They also stay in Hugging Face's own folder,
-  `~/.cache/huggingface/hub`, in case another program uses them. On the same disk this takes no extra space, but to
-  free the space you have to delete both.
+  `~/.cache/huggingface/hub`, in case another program uses them. On the same disk this takes no extra space. **Delete**
+  removes both copies, or no space would be freed.
 
 ### What each card uses
 

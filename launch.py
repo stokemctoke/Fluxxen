@@ -75,6 +75,8 @@ def main():
     if args.dry_run:
         os.environ["FLUXXEN_DRY_RUN"] = "1"
 
+    if args.share or (args.listen and not args.password):
+        os.environ["FLUXXEN_MANAGE_MODELS"] = "0"  # others could fill the disk, or delete your models
     if args.models_dir:
         os.environ["FLUXXEN_MODELS_DIR"] = str(args.models_dir.expanduser().resolve())
     read_token()

@@ -21,6 +21,7 @@ shared:
   flux1:
     repo: ostris/Flex.1-alpha
     revision: 5dd0b1bc2a9421b891abcf7c9218993f696dd550
+    size: 9943307934  # bytes
 
 # Models whose LoRAs work here, by family. Used to list your own LoRAs and to explain a mismatch.
 lora_bases:
@@ -33,6 +34,7 @@ lora_bases:
 prompt_helper:
   repo: Qwen/Qwen3.5-2B
   revision: 15852e8c16360a2fea060d615a32b45270f8a8fc
+  size: 4571198095  # bytes
   instructions: >-
     You write prompts for an image generator. Rewrite the user's idea as one clear description of a single,
     believable image, in 50 to 90 words of plain English sentences. Start with the subject. Keep everything the user
@@ -53,6 +55,7 @@ models:
       Q8: flux1-schnell-Q8_0.gguf
       Q6: flux1-schnell-Q6_K.gguf
       Q5: flux1-schnell-Q5_K_S.gguf
+    sizes: {Q8: 12687821728, Q6: 9834955808, Q5: 8263222304}  # in bytes
     revision: f495746ed9c5efcf4661f53ef05401dceadc17d2
     steps: {Speed: 2, Balanced: 4, Quality: 8}
     max_steps: 12
@@ -74,6 +77,7 @@ models:
       Q8: flux1-dev-Q8_0.gguf
       Q6: flux1-dev-Q6_K.gguf
       Q5: flux1-dev-Q5_K_S.gguf
+    sizes: {Q8: 12708281504, Q6: 9857000736, Q5: 8285267232}  # in bytes
     revision: 3c60ac659f4b1f2ab3ca8bd4488272069b36a148
     steps: {Speed: 20, Balanced: 28, Quality: 50}
     max_steps: 60
@@ -99,6 +103,7 @@ models:
       Q8: flux1-krea-dev-Q8_0.gguf
       Q6: flux1-krea-dev-Q6_K.gguf
       Q5: flux1-krea-dev-Q5_K_S.gguf
+    sizes: {Q8: 12714452256, Q6: 9848349984, Q5: 8276616480}  # in bytes
     revision: b17b5df266ee23dcdea70e027173002aac36a1c8
     steps: {Speed: 20, Balanced: 28, Quality: 50}
     max_steps: 60

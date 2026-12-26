@@ -78,6 +78,12 @@ def is_public_space():
         return True
 
 
+def can_manage_models():
+    """Whether the page may download and delete models. Never where strangers can reach it: see launch.py."""
+    allowed = os.getenv("FLUXXEN_MANAGE_MODELS", "0" if DRY_RUN else "1") == "1"
+    return allowed and not ON_SPACE
+
+
 _jobs = Path(tempfile.mkdtemp(prefix="fluxxen-jobs-"))
 
 

@@ -174,19 +174,52 @@ def files_in(repo, revision, folder, wanted, last):
     return sorted(files, key=lambda file: file.name == last)
 
 
+def came_from_hugging_face(file):
+    """False for a file that somebody copied in."""
+    from huggingface_hub._local_folder import read_download_metadata
+
+    return read_download_metadata(MODELS_DIR / file.folder, file.name) is not None
+
+
+def old_copies(file):
+    """Where the file is in Hugging Face's own cache, which is where Fluxxen used to keep it."""
+    from huggingface_hub import try_to_load_from_cache
+
+    caches = (None, MODELS_DIR)  # --models-dir used to say where that cache was
+    found = [try_to_load_from_cache(file.repo, file.name, cache_dir=cache, revision=file.revision) for cache in caches]
+    return [Path(old) for old in found if isinstance(old, str)]
+
+
+def remove(file):
+    """Delete a file, what Hugging Face noted about it, and its copies in Hugging Face's cache."""
+    from huggingface_hub._local_folder import get_local_download_paths
+
+    for old in old_copies(file):
+        real = old.resolve()
+        snapshots = next(folder for folder in old.parents if folder.name == "snapshots")
+        for link in [path for path in snapshots.rglob("*") if path.is_symlink() and path.resolve() == real]:
+            link.unlink()  # other versions with the same contents
+        real.unlink(missing_ok=True)
+    file.path.unlink(missing_ok=True)
+    if file.path.parent.is_dir():
+        notes = get_local_download_paths(MODELS_DIR / file.folder, file.name)
+        notes.metadata_path.unlink(missing_ok=True)
+        notes.lock_path.unlink(missing_ok=True)
+        for unfinished in notes.metadata_path.parent.glob(notes.incomplete_path("*").name):
+            unfinished.unlink()
+
+
 def reuse(file):
     """Take a file from where Fluxxen used to keep it, Hugging Face's own cache, instead of downloading it again.
 
     The old copy stays, as other programs may use it. On the same disk both are one file, which takes no more space.
     """
-    from huggingface_hub import try_to_load_from_cache
     from huggingface_hub._local_folder import write_download_metadata
 
-    for cache in (None, MODELS_DIR):  # --models-dir used to say where that cache was
-        old = try_to_load_from_cache(file.repo, file.name, cache_dir=cache, revision=file.revision)
-        if not isinstance(old, str) or file.path.exists():
-            continue
-        real = Path(old).resolve()
+    for old in old_copies(file):
+        if file.path.exists():
+            break
+        real = old.resolve()
         file.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             os.link(real, file.path)
@@ -198,7 +231,7 @@ def reuse(file):
             except OSError:
                 unfinished.unlink(missing_ok=True)
                 continue
-        if real.name != Path(old).name:  # the cache names files by their contents, except on some Windows computers
+        if real.name != old.name:  # the cache names files by their contents, except on some Windows computers
             write_download_metadata(MODELS_DIR / file.folder, file.name, file.revision, real.name)
         print(f"Found {file.name} from before. It is now in {file.path.parent}.", flush=True)
         return True

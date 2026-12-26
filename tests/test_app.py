@@ -19,7 +19,7 @@ import app
 import launch
 import runtime
 from scripts import install_packages
-from engine import downloads, loras, prompt_helper
+from engine import downloads, library, loras, prompt_helper
 from engine.generate import MAX_SEED, GenerationRequest, estimate_seconds
 from engine.metadata import read_png
 from engine.models import CONFIG, DEFAULT_MODEL, MODELS, SHARED, ZEROGPU_PLAN, MemoryPlan
@@ -80,7 +80,7 @@ def test_every_model_has_its_config():
         assert (CONFIG / "transformers" / key / "config.json").is_file()
         assert model.family in SHARED
         assert set(model.steps) == set(QUALITIES)
-        assert set(model.files) == {"Q8", "Q6", "Q5"}
+        assert set(model.files) == set(model.sizes) == {"Q8", "Q6", "Q5"}
 
 
 def test_gradio_is_pinned_to_one_version():
@@ -480,7 +480,7 @@ def test_loras_reserve_more_gpu_time():
 
 
 def test_the_page_recovers_after_an_error():
-    after = [d for d in app.demo.fns.values() if d.fn is not None and d.fn.__name__ == "finish"]
+    after = [d for d in app.demo.fns.values() if getattr(d.fn, "__name__", "") == "finish"]
     assert {(d.trigger_only_on_success, d.trigger_only_on_failure) for d in after} == {(True, False), (False, True)}
 
 
@@ -710,3 +710,202 @@ def test_own_loras_are_found_in_both_folders(tmp_path, monkeypatch):
     assert loras.local_files() == {
         "a.safetensors": new / "a.safetensors", "b.safetensors": old / "b.safetensors", "c.safetensors": new / "c.safetensors",
     }
+
+
+def test_a_blank_line_starts_a_new_prompt():
+    session = create(" a cat\nasleep \n \n\na dog\n\n", count=2, random_seed=False, seed=7)
+    settings = [item["settings"] for item in session.items()]
+    assert [(s["prompt"], s["seed"]) for s in settings] == [("a cat\nasleep", 7), ("a cat\nasleep", 8), ("a dog", 7), ("a dog", 8)]
+    assert len(session.batches) == 1 and session.batch.slots == 4
+
+
+def test_generate_says_how_many_images():
+    assert app.count_images("a cat", 1) == ("Generate", app.gr.update(value="", visible=False))
+    label, note = app.count_images("a cat\n\na dog", 2)
+    assert label == "Generate 4" and note["value"].startswith("2 prompts × 2 images")
+
+
+def test_too_many_images_are_refused(monkeypatch):
+    monkeypatch.setattr(app, "most_images", 4)
+    assert app.count_images("a\n\nb", 3)[1]["value"].startswith("⚠ That is 6 images")
+    assert create("a\n\nb", count=3).items() == []
+    assert len(create("a\n\nb", count=2).items()) == 4
+
+
+@pytest.mark.parametrize("count, columns", [(1, 1), (2, 2), (4, 2), (5, 3), (9, 3), (10, 4), (16, 4)])
+def test_the_grid_suits_the_batch(count, columns):
+    assert Session().start(count, (64, 64), "").columns == columns
+
+
+def test_every_prompt_gets_the_wand_and_trigger_words(monkeypatch):
+    first, _ = wave("a cat\n\na dog")
+    assert [text.split(",")[0] for text in first.split("\n\n")] == ["a cat", "a dog"]
+    both, added = app.add_triggers("a cat\n\nM4NY, a dog", [], "me/many")
+    assert (both, added) == ("M4NY, a cat\n\nM4NY, a dog", ["M4NY"])
+    assert app.drop_triggers(both, added, None) == ("a cat\n\na dog", [])
+    monkeypatch.setattr(app, "enhance_one", lambda prompt, sources: "" if prompt == "a cat" else "richer")
+    assert app.enhance_prompt("a cat\n\na dog", []) == "a cat\n\nricher"
+
+
+def test_active_styles_and_loras_are_listed_and_removed():
+    slots = ["me/many", 0.8, None, 1.0, "me/one", 0]
+    active = app.list_active(["Anime", "Cinematic"], *slots)
+    assert active["choices"] == [("Cinematic", "style:Cinematic"), ("Anime", "style:Anime"), ("many 0.80", "lora:0")]
+    assert not app.list_active([], None, 1.0)["visible"]
+    skip = app.gr.skip()
+    assert app.remove_active(["style:Anime", "lora:0"], ["Anime", "Cinematic"], *slots) == (["Anime"], *[skip] * 9)
+    assert app.remove_active(["style:Anime"], ["Anime"], *slots) == (["Anime"], *app.EMPTY_SLOT, *[skip] * 6)
+
+
+def test_lora_slots_open_when_needed():
+    assert app.show_slots([0], None, None, "me/one")[0] == [0, 2]
+    shown, css, add = app.add_slot([0, 2], None, None, "me/one")
+    assert (shown, css, add["visible"]) == ([0, 1, 2], "", False)
+    assert app.close_slot(0, [0, 1], None, None, None)[0] == [1]
+    assert app.close_slot(0, [0], None, None, None)[0] == [0]
+
+
+@pytest.fixture
+def shelf(models_dir, monkeypatch):
+    """A library for a card that uses Q8, with Schnell loaded, and room for one more model."""
+    from threading import RLock
+
+    monkeypatch.setattr(library, "free_space", lambda: 14e9)
+    manager = SimpleNamespace(lock=RLock(), is_loaded=lambda key: key == DEFAULT_MODEL)
+    return library.Library("Q8", manager, prompt_helper.PromptHelper())
+
+
+def finish_downloads(shelf):
+    for thread in shelf.running.values():
+        thread.join(10)
+
+
+def test_a_model_can_be_downloaded_and_deleted(shelf, models_dir):
+    assert shelf.rows()["flux1-dev-Q8"].can_download and not shelf.rows()["flux1-dev-Q6"].visible
+    shelf.download("flux1-dev-Q8")
+    finish_downloads(shelf)
+    row = shelf.rows()["flux1-dev-Q8"]
+    assert row.can_delete and not row.can_download and not row.warning
+    shelf.delete("flux1-dev-Q8")
+    assert shelf.rows()["flux1-dev-Q8"].can_download
+    left = [path.name for path in models_dir.path.rglob("*") if path.is_file()]
+    assert not [name for name in left if name.startswith("flux1-dev")]
+    shelf.delete("flux1-dev-Q8")  # again, from another page
+
+
+def test_what_is_needed_cannot_be_deleted(shelf):
+    shelf.download("flux1-schnell-Q8")
+    finish_downloads(shelf)
+    shared = shelf._last_file(library.ITEMS["shared-flux1"])
+    shared.path.parent.mkdir(parents=True)
+    shared.path.touch()
+    for key in ("flux1-schnell-Q8", "shared-flux1"):
+        assert not shelf.rows()[key].can_delete
+        with pytest.raises(library.LibraryError):
+            shelf.delete(key)
+    assert shared.path.exists() and library.ITEMS["flux1-schnell-Q8"].file.path.exists()
+
+
+def test_nothing_is_deleted_while_the_gpu_is_busy(shelf):
+    from threading import Thread
+
+    shelf.download("flux1-dev-Q8")
+    finish_downloads(shelf)
+    other = Thread(target=shelf.manager.lock.acquire)
+    other.start(), other.join()
+    with pytest.raises(library.LibraryError, match="busy"):
+        shelf.delete("flux1-dev-Q8")
+    assert library.ITEMS["flux1-dev-Q8"].file.path.exists()
+
+
+def test_a_full_disk_is_explained(shelf, models_dir, monkeypatch):
+    monkeypatch.setattr(library, "free_space", lambda: 13e9)
+    with pytest.raises(library.LibraryError, match="needs 14 GB free, and there is 13 GB"):
+        shelf.download("flux1-dev-Q8")
+    assert not models_dir.fetched
+
+
+def test_a_failed_download_can_be_tried_again(shelf, monkeypatch):
+    fetch = downloads.fetch
+
+    def fail(*args):
+        raise ConnectionError
+
+    monkeypatch.setattr(downloads, "fetch", fail)
+    shelf.download("flux1-dev-Q8")
+    finish_downloads(shelf)
+    row = shelf.rows()["flux1-dev-Q8"]
+    assert "⚠" in row.text and row.can_download
+    monkeypatch.setattr(downloads, "fetch", fetch)
+    shelf.download("flux1-dev-Q8")
+    finish_downloads(shelf)
+    assert shelf.rows()["flux1-dev-Q8"].can_delete
+
+
+def test_a_file_you_added_gets_a_warning(shelf):
+    file = library.ITEMS["flux1-dev-Q6"].file
+    file.path.parent.mkdir(parents=True)
+    file.path.touch()
+    row = shelf.rows()["flux1-dev-Q6"]
+    assert row.visible and "not used on this graphics card" in row.text and "yourself" in row.warning
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_delete_also_removes_the_old_cache_copy(shelf, tmp_path, monkeypatch, links):
+    """As Hugging Face lays it out: with links, or without them on some Windows computers."""
+    import huggingface_hub
+
+    item = library.ITEMS["flux1-dev-Q8"]
+    repo = tmp_path / "hub" / "models--x"
+    blob, others = repo / "blobs" / "etag", repo / "blobs" / "other"
+    snapshots = [repo / "snapshots" / name / item.file.name for name in (item.file.revision, "older")]
+    for path in (blob, *snapshots):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    others.write_text("another file")
+    if links:
+        blob.write_text("model")
+        for path in snapshots:
+            path.symlink_to(blob)
+    else:
+        snapshots[0].write_text("model")
+    monkeypatch.setattr(
+        huggingface_hub, "try_to_load_from_cache",
+        lambda name_repo, name, **kw: str(snapshots[0]) if name == item.file.name and snapshots[0].exists() else None,
+    )
+    assert shelf.rows()[item.key].can_delete  # found, although it isn't in the models folder yet
+    downloads.reuse(item.file)
+    assert item.file.path.exists()
+    shelf.delete(item.key)
+    assert not any(path.exists() or path.is_symlink() for path in (blob, *snapshots, item.file.path)) and others.exists()
+
+
+def test_deleting_the_prompt_helper_unloads_it(shelf):
+    folder = shelf._last_file(library.ITEMS["helper"]).path.parent
+    folder.mkdir(parents=True)
+    for name in ("config.json", "model.safetensors"):
+        (folder / name).touch()
+    shelf.helper.model = "loaded"
+    shelf.delete("helper")
+    assert shelf.helper.model is None and not list(folder.glob("*.*s*n*"))
+
+
+@pytest.mark.parametrize(
+    "options, allowed", [([], None), (["--listen", "--password", "x"], None), (["--listen"], "0"), (["--share", "--password", "x"], "0")],
+)
+def test_only_the_owner_can_manage_models(monkeypatch, options, allowed):
+    monkeypatch.setenv("FLUXXEN_MANAGE_MODELS", "")
+    monkeypatch.delenv("FLUXXEN_MANAGE_MODELS")
+    monkeypatch.delenv("FLUXXEN_PASSWORD", raising=False)
+    monkeypatch.setattr(sys, "argv", ["launch.py", *options])
+    monkeypatch.setattr(launch, "check_port", lambda *args: None)
+    monkeypatch.setattr(launch, "save_memory", lambda: None)
+    monkeypatch.setattr(app.demo, "launch", lambda **options: None)
+    launch.main()
+    assert os.getenv("FLUXXEN_MANAGE_MODELS") == allowed
+
+
+def test_a_space_never_lets_visitors_manage_models(monkeypatch):
+    monkeypatch.setenv("FLUXXEN_MANAGE_MODELS", "1")
+    assert runtime.can_manage_models()
+    monkeypatch.setattr(runtime, "ON_SPACE", True)
+    assert not runtime.can_manage_models()
