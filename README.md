@@ -7,6 +7,9 @@ sdk: gradio
 sdk_version: 6.34.0
 python_version: "3.12"
 app_file: app.py
+license: other
+license_name: polyform-noncommercial-1.0.0
+license_link: LICENSE.md
 startup_duration_timeout: 1h
 models:
   - city96/FLUX.1-schnell-gguf
@@ -252,7 +255,11 @@ Never accept the "Update Gradio" prompt. It changes `sdk_version`, which must ma
 
 ## Licences
 
-FLUX.1 Schnell is Apache-2.0. FLUX.1 Dev and FLUX.1 Krea are for non-commercial use only, whichever copy is used.
+**Fluxxen** is free for personal and other non-commercial use, under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md). You can use it, change it and share it, but not for commercial
+purposes.
+
+**The models have their own licences.** FLUX.1 Schnell is Apache-2.0. FLUX.1 Dev and FLUX.1 Krea are for non-commercial use only, whichever copy is used.
 
 ## More
 
