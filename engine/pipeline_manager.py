@@ -6,7 +6,7 @@ from threading import RLock
 
 from . import downloads
 from .library import checkpoint, shared_files
-from .models import CONFIG, MODELS, SHARED
+from .models import CONFIG, MODELS, SHARED, pipeline_class
 
 
 class PipelineManager:
@@ -180,12 +180,11 @@ class PipelineManager:
             )
 
     def _load_pipeline(self, family, transformer):
-        import diffusers
         import torch
 
         print(f"Loading the text encoders of {SHARED[family]['name']}.", flush=True)
         with downloads.working("Loading text encoders"):
-            pipe = getattr(diffusers, SHARED[family]["pipeline"]).from_pretrained(
+            pipe = pipeline_class(family).from_pretrained(
                 downloads.MODELS_DIR / downloads.SHARED_PARTS / family,
                 local_files_only=True,
                 transformer=transformer,

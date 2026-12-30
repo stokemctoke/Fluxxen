@@ -312,6 +312,7 @@ def test_guidance_suits_the_model(model, asked, used):
         dict(model_key="flux1-dev", aspect=CUSTOM, width=640, height=960, quality=CUSTOM, custom_steps=33),
         dict(model_key="flux1-schnell"),
         dict(model_key="flux2-klein-4b", quality="Speed"),
+        dict(model_key="flux3-klein", quality="Quality"),
         dict(model_key="flux1-dev", loras=[("me/many", "many_000000500.safetensors", 0.8), ("me/one", None, -1.5)]),
     ],
 )
@@ -826,6 +827,90 @@ def test_another_family_brings_its_own_text_encoders(shelf, models_dir, monkeypa
     assert not shelf.rows()["shared-flux1"].can_delete
 
 
+def test_text_encoders_from_two_places_are_deleted_together(shelf, models_dir, monkeypatch):
+    monkeypatch.setattr(library, "free_space", lambda: 99e9)
+    shelf.download("flux3-klein-Q8")
+    finish_downloads(shelf)
+    folder = models_dir.path / "Shared" / "flux3-klein"
+    assert (folder / "text_encoder" / "config.json").is_file() and (folder / "vae" / "config.json").is_file()
+    shelf.delete("flux3-klein-Q8")
+    shelf.delete("shared-flux3-klein")
+    assert not [path for path in folder.rglob("*") if path.is_file() and ".cache" not in path.parts]
+
+
+def test_only_the_wanted_files_are_downloaded(monkeypatch):
+    asked = []
+    monkeypatch.setattr(downloads, "files_in", lambda repo, revision, folder, wanted, last: asked.append((folder, wanted, last)) or [])
+    library.shared_files("flux3-klein")
+    (text, wants_text, _), (rest, wants_rest, last) = asked
+    assert (text, rest, last) == ("Shared/flux3-klein/text_encoder", "Shared/flux3-klein", "vae/config.json")
+    assert wants_text("model-00001-of-00002.safetensors") and wants_text("tokenizer.json") and not wants_text("README.md")
+    assert wants_rest("vae/config.json") and not wants_rest("transformer/config.json")
+
+
+def test_flux3_makes_the_same_image_as_diffusers(tmp_path):
+    """Our pipeline against the modular one it replaces, with tiny random models."""
+    pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    import torch
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler, Flux3Transformer2DModel
+    from diffusers.modular_pipelines.flux3.modular_blocks_flux3_distilled import Flux3DistilledAutoBlocks
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast, Qwen3VLConfig, Qwen3VLForConditionalGeneration
+
+    from engine.models import pipeline_class
+
+    torch.manual_seed(0)
+    words = {word: number for number, word in enumerate(["<pad>", "<end>", "<unk>", "a", "cat", "user", "assistant"])}
+    text = Tokenizer(models.WordLevel(words, unk_token="<unk>"))
+    text.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=text, pad_token="<pad>", eos_token="<end>", unk_token="<unk>")
+    tokenizer.chat_template = "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}assistant"
+    size = dict(hidden_size=16, intermediate_size=16, num_heads=2, num_attention_heads=2)
+    encoder = Qwen3VLForConditionalGeneration(Qwen3VLConfig(
+        text_config=dict(
+            vocab_size=7, num_hidden_layers=36, num_key_value_heads=2, head_dim=8, **size,
+            rope_scaling={"rope_type": "default", "mrope_interleaved": True, "mrope_section": [2, 1, 1]},
+        ),
+        vision_config=dict(depth=1, out_hidden_size=16, deepstack_visual_indexes=[0], num_position_embeddings=16, **size),
+    )).eval()
+    vae = AutoencoderKLFlux2(block_out_channels=(8, 8, 8, 8), norm_num_groups=4, layers_per_block=1, latent_channels=32).eval()
+    transformer = Flux3Transformer2DModel(
+        num_layers=1, num_single_layers=1, attention_head_dim=32, num_attention_heads=2, joint_attention_dim=128,
+        axes_dims_rope=(8, 8, 8, 8), flow_map=True,
+    ).to(torch.bfloat16)
+
+    folder = tmp_path / "flux3"
+    encoder.save_pretrained(folder / "text_encoder")
+    tokenizer.save_pretrained(folder / "text_encoder")
+    vae.save_pretrained(folder / "vae")
+    ours = pipeline_class("flux3-klein").from_pretrained(folder, transformer=transformer, dtype=torch.bfloat16)
+    ours.scheduler = FlowMatchEulerDiscreteScheduler(**MODELS["flux3-klein"].scheduler)
+    steps = []
+    embeds, _ = ours.encode_prompt("a cat", max_sequence_length=4096)
+    image = ours(
+        prompt_embeds=embeds, width=256, height=320, num_inference_steps=4, guidance_scale=1.0, max_sequence_length=4096,
+        generator=torch.Generator("cpu").manual_seed(7), callback_on_step_end=lambda pipe, step, time, values: steps.append(step),
+    ).images[0]
+
+    class Processor:  # stands in for the one that also reads images, which needs torchvision
+        def __init__(self):
+            self.tokenizer, self.apply_chat_template = tokenizer, tokenizer.apply_chat_template
+
+    blocks = Flux3DistilledAutoBlocks()
+    blocks.sub_blocks.pop("prompt_upsampler")
+    theirs = blocks.init_pipeline()
+    theirs.update_components(
+        text_encoder=ours.text_encoder, tokenizer=Processor(), vae=ours.vae, transformer=transformer,
+    )
+    expected = theirs(
+        prompt="a cat", width=256, height=320, num_inference_steps=4, generator=torch.Generator("cpu").manual_seed(7), output="images",
+    )[0]
+    assert steps == [0, 1, 2, 3] and image.size == (256, 320)
+    assert image.tobytes() == expected.tobytes()
+    assert theirs.scheduler.config.shift == ours.scheduler.config.shift
+
+
 def test_models_that_are_not_offered_are_not_listed(models_dir):
     rows = library.Library("Q6", models=["flux1-schnell"]).rows()
     assert {key for key, row in rows.items() if row.visible} == {"flux1-schnell-Q6", "shared-flux1", "helper"}
@@ -851,7 +936,7 @@ def test_a_lora_for_another_family_gets_a_warning():
 
 def test_setup_names_the_model_in_full():
     names = [app.setup_label(key, "Square 1:1", "Speed", 1)["label"].split(" · ")[1] for key in MODELS]
-    assert names == ["Schnell", "Dev", "Krea", "Klein 4B"]
+    assert names == ["Schnell", "Dev", "Krea", "FLUX.2 Klein 4B", "FLUX.3 Klein"]
 
 
 class FakePipe:

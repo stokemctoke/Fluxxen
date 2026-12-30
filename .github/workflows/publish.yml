@@ -19,7 +19,7 @@ jobs:
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}  # needs write access to the Space
       SPACE: ${{ vars.HF_SPACE && format('{0}{1}', vars.HF_SPACE, github.ref_name == 'dev' && '-test' || '') }}  # such as owner/name
-      TEST_MODELS: flux1-schnell,flux2-klein-4b  # what the test Space offers, as not every model fits at once
+      TEST_MODELS: flux2-klein-4b,flux3-klein  # what the test Space offers, as not every model fits at once
     steps:
       - uses: actions/checkout@v5
       - name: Upload to the Space

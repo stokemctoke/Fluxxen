@@ -463,7 +463,7 @@ def preview_prompt(prompt, styles):
 def setup_label(model_key, aspect, quality, count):
     """The Setup heading, which says what is chosen even while the panel is closed."""
     images = f"{count} image{'s' * (count > 1)}"
-    return gr.update(label=f"Setup · {MODELS[model_key].name.split(" ", 1)[-1]} · {aspect} · {quality} · {images}")
+    return gr.update(label=f"Setup · {MODELS[model_key].name.removeprefix("FLUX.1 ")} · {aspect} · {quality} · {images}")
 
 
 def list_active(styles, *lora_values):

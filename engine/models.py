@@ -49,3 +49,15 @@ def plan_for(total_gb):
     for row in _config["memory"]:
         if total_gb >= row["at_least"]:
             return MemoryPlan(copy=row["copy"], low_vram=row["low_vram"])
+
+
+def pipeline_class(family):
+    """The class that runs a family's models: ours if we have one, or else the one in diffusers."""
+    import diffusers
+
+    name = SHARED[family]["pipeline"]
+    if hasattr(diffusers, name):
+        return getattr(diffusers, name)
+    from . import flux3
+
+    return getattr(flux3, name)

@@ -42,14 +42,24 @@ def checkpoint(key, copy):
     return downloads.File(model.repo, model.files[copy], model.revision, downloads.CHECKPOINTS, model.sizes[copy])
 
 
+# What to take from a repo laid out for diffusers: everything but its own transformer
+DIFFUSERS = {"files": ["scheduler/", "text_encoder", "tokenizer", "vae/", "model_index.json"], "last": "model_index.json"}
+
+
+def last_shared_files(family):
+    """The last file from each place that a family's text encoders and VAE come from, in order."""
+    for source in SHARED[family]["sources"]:
+        folder = "/".join(filter(None, (downloads.SHARED_PARTS, family, source.get("folder"))))
+        yield {**DIFFUSERS, **source}, downloads.File(source["repo"], source.get("last", DIFFUSERS["last"]), source["revision"], folder)
+
+
 def shared_files(family):
     """The text encoders, VAE and settings that every model of a family uses."""
-    shared = SHARED[family]
-    parts = ("scheduler/", "text_encoder", "tokenizer", "vae/", "model_index.json")  # not its own transformer
-    return downloads.files_in(
-        shared["repo"], shared["revision"], f"{downloads.SHARED_PARTS}/{family}",
-        lambda file: file.startswith(parts), last="model_index.json",
-    )
+    files = []
+    for source, last in last_shared_files(family):
+        wanted = tuple(source["files"])
+        files += downloads.files_in(last.repo, last.revision, last.folder, lambda file, wanted=wanted: file.startswith(wanted), last=last.name)
+    return files
 
 
 ITEMS = {
@@ -186,14 +196,15 @@ class Library:
 
     def _last_file(self, item):
         """The file of a folder that is only there once the others are."""
-        source, name = (PROMPT_HELPER, "config.json") if item.key == "helper" else (SHARED[item.folder.split("/")[-1]], "model_index.json")
-        return downloads.File(source["repo"], name, source["revision"], item.folder)
+        if item.key == "helper":
+            return downloads.File(PROMPT_HELPER["repo"], "config.json", PROMPT_HELPER["revision"], item.folder)
+        return list(last_shared_files(item.key.removeprefix("shared-")))[-1][1]
 
     def _files(self, item):
         """Every file of a folder, here or in the cache. The last one goes first, so that half a folder isn't used."""
         last = self._last_file(item)
         names = {last.name}
-        for folder in (last.path.parent, *(old.parent for old in downloads.old_copies(last))):
+        for folder in (downloads.MODELS_DIR / last.folder, *(old.parent for old in downloads.old_copies(last))):
             names |= {
                 path.relative_to(folder).as_posix() for path in folder.rglob("*")
                 if path.is_file() and ".cache" not in path.relative_to(folder).parts
