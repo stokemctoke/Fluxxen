@@ -40,6 +40,7 @@ DEFAULT_MODEL = _config["default"]
 SHARED = _config["shared"]
 LORA_BASES = _config["lora_bases"]
 PROMPT_HELPER = _config["prompt_helper"]
+ZEROGPU_MODELS = _config["zerogpu"].pop("models")
 ZEROGPU_PLAN = MemoryPlan(**_config["zerogpu"])
 
 

@@ -35,15 +35,17 @@ from ui import theme
 from ui.session import Session
 
 plan = runtime.memory_plan()
+OFFERED = runtime.models_to_offer()
+START_MODEL = DEFAULT_MODEL if DEFAULT_MODEL in OFFERED else OFFERED[0]
 manager = helper = None
 if not runtime.DRY_RUN:
-    manager = PipelineManager(copy=plan.copy, low_vram=plan.low_vram, keep_all=runtime.ON_ZEROGPU)
+    manager = PipelineManager(copy=plan.copy, low_vram=plan.low_vram, keep_all=runtime.ON_ZEROGPU, models=OFFERED)
     helper = prompt_helper.PromptHelper()
     if runtime.ON_ZEROGPU:
         # Everything has to be loaded before the page opens. Elsewhere, see Startup.
-        manager.load(DEFAULT_MODEL)
+        manager.load(START_MODEL)
         helper.load()
-library = Library(plan.copy, manager, helper)
+library = Library(plan.copy, manager, helper, OFFERED)
 most_images = MAX_TOTAL_ON_SPACE if runtime.ON_SPACE else MAX_TOTAL
 if runtime.is_public_space():
     loras.ignore_token()  # or visitors could use the owner's private LoRAs
@@ -66,7 +68,7 @@ class Startup:
 
     def _load(self):
         try:
-            manager.load(DEFAULT_MODEL)
+            manager.load(START_MODEL)
             self.ready.set()
             print("Fluxxen is ready.", flush=True)
         except Exception as error:
@@ -190,7 +192,7 @@ def get_lora(source, file, weight, model_key, owner=None):
     try:
         lora = loras.choose(source, file, weight, download=not runtime.DRY_RUN, owner=owner)
         if manager:
-            loras.check_fits(lora, manager.transformers[model_key])
+            loras.check_fits(lora, manager.transformers[model_key], MODELS[model_key].family)
         return lora
     except loras.LoraError as error:
         raise gr.Error(str(error), print_exception=False) from error
@@ -214,8 +216,8 @@ NO_FILE = gr.update(choices=[], value=None, visible=False)
 EMPTY_SLOT = (None, NO_FILE, 1.0)  # source, file, weight
 
 
-def look_up_lora(source, file=None):
-    """After a LoRA is chosen: its files to pick from, what to know about it, and its Remove button."""
+def look_up_lora(source, file=None, model_key=START_MODEL):
+    """After a LoRA or a model is chosen: its files to pick from, what to know about it, and its Remove button."""
     if not (source or "").strip():
         return NO_FILE, "", gr.update(visible=False)
     remove = gr.update(visible=True)
@@ -227,7 +229,7 @@ def look_up_lora(source, file=None):
     file = next((f for f in (file, typed) if f in found.files), found.best_file)
     trigger = found.trigger.replace("`", "")[:200]
     hint = f"Trigger words: `{trigger}`" if trigger else "No trigger words listed."
-    if found.base and not any(base in bases for bases in loras.LORA_BASES.values() for base in found.base):
+    if found.base and not set(found.base) & set(loras.LORA_BASES[MODELS[model_key].family]):
         hint = f"⚠ Made for `{found.base[0].replace('`', '')[:100]}`, so it may not fit."
     return gr.update(choices=sorted(found.files), value=file, visible=len(found.files) > 1), hint, remove
 
@@ -461,7 +463,7 @@ def preview_prompt(prompt, styles):
 def setup_label(model_key, aspect, quality, count):
     """The Setup heading, which says what is chosen even while the panel is closed."""
     images = f"{count} image{'s' * (count > 1)}"
-    return gr.update(label=f"Setup · {MODELS[model_key].name.split()[-1]} · {aspect} · {quality} · {images}")
+    return gr.update(label=f"Setup · {MODELS[model_key].name.split(" ", 1)[-1]} · {aspect} · {quality} · {images}")
 
 
 def list_active(styles, *lora_values):
@@ -649,20 +651,20 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                 [], show_label=False, label="In use. Untick to remove.", container=False, visible=False, elem_id="active",
                 elem_classes="chips",
             )
-            first_label = setup_label(DEFAULT_MODEL, DEFAULT_ASPECT, DEFAULT_QUALITY, 1)["label"]
+            first_label = setup_label(START_MODEL, DEFAULT_ASPECT, DEFAULT_QUALITY, 1)["label"]
             with gr.Accordion(first_label, open=False, elem_id="setup") as setup:
                 model = gr.Radio(
-                    [(f"{m.name} ({m.licence})", key) for key, m in MODELS.items()], value=DEFAULT_MODEL, label="Model",
+                    [(f"{m.name} ({m.licence})", key) for key in OFFERED for m in [MODELS[key]]], value=START_MODEL, label="Model",
                 )
                 aspect = gr.Radio([*ASPECTS, CUSTOM], value=DEFAULT_ASPECT, label="Aspect Ratio")
                 with gr.Row(visible=False) as custom_size:
                     width = gr.Number(1024, label="Width", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
                     height = gr.Number(1024, label="Height", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
                 with gr.Row():
-                    quality = gr.Radio(step_choices(DEFAULT_MODEL), value=DEFAULT_QUALITY, label="Steps", scale=3)
+                    quality = gr.Radio(step_choices(START_MODEL), value=DEFAULT_QUALITY, label="Steps", scale=3)
                     count = gr.Radio(list(range(1, MAX_IMAGES + 1)), value=1, label="Images", scale=2)
                 custom_steps = gr.Slider(
-                    1, MODELS[DEFAULT_MODEL].max_steps, value=MODELS[DEFAULT_MODEL].steps[DEFAULT_QUALITY], step=1,
+                    1, MODELS[START_MODEL].max_steps, value=MODELS[START_MODEL].steps[DEFAULT_QUALITY], step=1,
                     label="Number of steps", visible=False, elem_id="steps",
                 )
                 with gr.Row():
@@ -670,10 +672,10 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                     seed = gr.Number(0, label="Seed", precision=0, minimum=0, maximum=MAX_SEED, visible=False, elem_id="seed")
                     guidance = gr.Slider(
                         1, 10, value=3.5, step=0.1, label="Guidance", info="How closely to follow the prompt",
-                        visible=MODELS[DEFAULT_MODEL].guidance_range is not None, elem_id="guidance",
+                        visible=MODELS[START_MODEL].guidance_range is not None, elem_id="guidance",
                     )
                 setup_note = gr.Markdown(
-                    describe_setup(DEFAULT_MODEL, DEFAULT_ASPECT, None, None, DEFAULT_QUALITY, None)[0], elem_id="setup-note"
+                    describe_setup(START_MODEL, DEFAULT_ASPECT, None, None, DEFAULT_QUALITY, None)[0], elem_id="setup-note"
                 )
             with gr.Column(elem_id="stage"):
                 # In here, so that it stays in sight when Generate scrolls to the image
@@ -711,7 +713,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                 gr.Markdown("## LoRAs")
                 own_loras = [*loras.local_files(), *loras.my_loras()]
                 gr.Markdown(
-                    f"{'Choose one of yours, or type' if own_loras else 'Type'} a Hugging Face LoRA made for FLUX.1 as "
+                    f"{'Choose one of yours, or type' if own_loras else 'Type'} a Hugging Face LoRA made for the model you use, as "
                     "`owner/name`. Links work too.",
                     elem_id="loras-note",
                 )
@@ -795,7 +797,8 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     slots_view = [shown_slots, slot_style, add_button]
     for number, (source, file, weight, remove, hint) in enumerate(lora_rows):
         # `file` is passed so that Reuse settings keeps the file it restored.
-        source.change(look_up_lora, [source, file], [file, hint, remove], queue=False, **quick)
+        # The model matters too, because a LoRA only fits the family it was made for.
+        gr.on([source.change, model.change], look_up_lora, [source, file, model], [file, hint, remove], queue=False, **quick)
         source.change(
             drop_triggers, [prompt, added_triggers, *lora_sources], [prompt, added_triggers], queue=False, **quick,
         )

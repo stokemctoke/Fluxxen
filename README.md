@@ -14,6 +14,8 @@ models:
   - city96/FLUX.1-dev-gguf
   - QuantStack/FLUX.1-Krea-dev-GGUF
   - ostris/Flex.1-alpha
+  - unsloth/FLUX.2-klein-4B-GGUF
+  - black-forest-labs/FLUX.2-klein-4B
   - Qwen/Qwen3.5-2B
 ---
 
@@ -61,17 +63,18 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
 - **Stop** ends the job after the step it is on. In a batch, images that are already finished are kept.
   The button and the empty image box fill with the batch's colour as steps finish.
 - **Setup** opens the main choices:
-  - **Model:** Schnell (fast), Dev or Krea (both slower, non-commercial licence).
+  - **Model:** FLUX.1 Schnell (fast), Dev or Krea (both slower, non-commercial licence), or FLUX.2 Klein 4B (fast).
   - **Aspect Ratio:** square, portrait, landscape, or a custom size up to 2 megapixels.
-  - **Steps:** Speed, Balanced, Quality or Custom. The first three are 2, 4 and 8 steps for Schnell, and 20, 28 and 50
-    for Dev and Krea. Custom goes up to 12 for Schnell and 60 for the others.
+  - **Steps:** Speed, Balanced, Quality or Custom. The first three are 2, 4 and 8 steps for Schnell and Klein, and 20,
+    28 and 50 for Dev and Krea. Custom goes up to 12 for Schnell and Klein, and 60 for the others.
   - **Images:** 1 to 4 for each prompt. A batch fills a grid one image at a time, each with its own seed. Click one to open it.
   - **Seed and guidance:** fix the seed to repeat an image. Guidance is only for Dev and Krea.
 - **Styles**, **LoRAs** and **Models** open in a panel beside the image, or below it on a phone. The styles and LoRAs in
   use are listed under the prompt. Click one to remove it.
 - **Styles** adds a look to your prompt, such as Cinematic or Watercolour. Choose several to combine them, and see
   the final prompt before you generate. To add your own, edit [config/styles.json](config/styles.json).
-- **LoRAs** adds up to three FLUX.1 LoRAs, each with a weight from -2 to 2 (see below). **Add LoRA** opens
+- **LoRAs** adds up to three LoRAs, each with a weight from -2 to 2 (see below). They have to be made for the kind of
+  model you use: FLUX.1, or FLUX.2 Klein 4B. **Add LoRA** opens
   another slot, and **Remove** empties one. With your Hugging Face token, **your own LoRAs are found and listed for you**.
 - **Models** lists each model with its size and whether it is downloaded, and shows the free disk space. **Download**
   gets one ahead of time, and **Delete** frees the space. See [Where models are kept](#where-models-are-kept).
@@ -85,7 +88,7 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
 You need:
 
 - an **NVIDIA graphics card with 12 GB of memory or more**
-- about **40 GB of free disk space**, and about 14 GB more for each of Dev and Krea
+- about **40 GB of free disk space**, and about 14 GB more for each of Dev, Krea and Klein
 - 32 GB of normal memory (RAM) is a sensible amount. We haven't measured the least it can run with.
 
 The first start downloads about 23 GB, so it takes a while. The page opens first and shows how far along it is. You can
@@ -141,7 +144,7 @@ Everything is in the `models` folder, laid out like the one in Stable Diffusion 
 |---|---|
 | `models/Stable-diffusion` | The FLUX models, such as `flux1-dev-Q8_0.gguf` |
 | `models/Lora` | Your own LoRA files. Those from Hugging Face go in folders named after their owner |
-| `models/Shared` | Text encoders and VAE, which all the models use |
+| `models/Shared` | Text encoders and VAE. The FLUX.1 models share one set, and FLUX.2 Klein has its own |
 | `models/Prompt-helper` | The magic wand's language model |
 
 - **To free space,** open **Models** and press **Delete**. The model is downloaded again if you choose it later. The
@@ -168,7 +171,7 @@ Times are for one 1024×1024 Schnell image. Low-memory mode keeps the models in 
 each part to the GPU when it is needed. Q6 also runs on the 3060, but its 11.3 GiB peak leaves little room.
 
 Outside ZeroGPU, one model is loaded at a time. The first image after switching takes longer, and the first
-use of Dev or Krea downloads it (about 13 GB for Q8). The prompt helper is another 4.6 GB, the first time
+use of Dev, Krea or Klein downloads it (about 13 GB for Q8). The prompt helper is another 4.6 GB, the first time
 you use it. Larger custom sizes also need more memory than the table shows.
 
 ## Rented GPUs: Vast.ai and RunPod
@@ -220,13 +223,13 @@ Download the images you want to keep before you destroy a machine. A stopped one
 ## LoRAs
 
 LoRAs made for FLUX.1 Dev, Schnell or Krea work with all three models, though they look best on the one they were
-made for. Type `owner/name` or paste a Hugging Face link. If a repo holds several files, Fluxxen picks the finished
+made for. FLUX.2 Klein 4B needs LoRAs made for Klein 4B. Type `owner/name` or paste a Hugging Face link. If a repo holds several files, Fluxxen picks the finished
 one and lets you choose another. LoRAs that don't fit the model are refused.
 
-- **Your own LoRAs, listed for you.** Give Fluxxen your Hugging Face token and it finds the FLUX.1 LoRAs on your
+- **Your own LoRAs, listed for you.** Give Fluxxen your Hugging Face token and it finds the FLUX LoRAs on your
   account, private ones included, and puts them in the drop-down. There is no list to keep. Only the names are
   fetched at startup: a LoRA is downloaded the first time you use it.
-  - A LoRA is listed if its model page names FLUX.1 Dev, Schnell or Krea as the base model. If one is missing, type
+  - A LoRA is listed if its model page names one of the models here, or FLUX.2 Klein base 4B, as the base model. If one is missing, type
     its `owner/name`. Restart Fluxxen to list new ones.
 - **To add your token,** create one with **read** access at
   [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens).
@@ -245,9 +248,14 @@ Runs on ZeroGPU in normal mode, with Q6 copies so that Schnell, Dev and Krea all
 With the Q8 copies used before, a Schnell image took between 6 and 24 seconds, with the first run the slowest.
 That includes waiting for a GPU, so it varies.
 
+FLUX.2 Klein 4B isn't offered there by default, because ZeroGPU loads every model at startup and four of them don't fit.
+To choose which ones to load, set a variable called `FLUXXEN_MODELS` in the Space's settings, such as
+`flux1-schnell,flux2-klein-4b`. The names are in [config/models.yaml](config/models.yaml).
+
 To run your own, duplicate the Space or upload these files to a new Gradio Space with **ZeroGPU** hardware. To have
 GitHub update it whenever `master` changes, add a repository secret called `HF_TOKEN` with write access to the Space,
-and a repository variable called `HF_SPACE` with its `owner/name`.
+and a repository variable called `HF_SPACE` with its `owner/name`. Changes to a `dev` branch go to a second Space with
+`-test` at the end of its name, if you make one.
 
 Never accept the "Update Gradio" prompt. It changes `sdk_version`, which must match `requirements.txt`.
 
@@ -256,7 +264,7 @@ Never accept the "Update Gradio" prompt. It changes `sdk_version`, which must ma
 **Fluxxen** is open source under the [MIT licence](LICENSE). You can use it, change it, share it and sell it, as long as
 you keep the copyright and licence notice with it.
 
-**The models have their own licences.** FLUX.1 Schnell is Apache-2.0. FLUX.1 Dev and FLUX.1 Krea are for non-commercial use only, whichever copy is used.
+**The models have their own licences.** FLUX.1 Schnell and FLUX.2 Klein 4B are Apache-2.0. FLUX.1 Dev and FLUX.1 Krea are for non-commercial use only, whichever copy is used.
 
 ## More
 

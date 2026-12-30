@@ -13,7 +13,7 @@ try:
 except ImportError:
     spaces = None
 
-from engine.models import ZEROGPU_PLAN, plan_for
+from engine.models import MODELS, ZEROGPU_MODELS, ZEROGPU_PLAN, plan_for
 
 ROOT = Path(__file__).parent
 ON_SPACE = bool(os.getenv("SPACE_ID"))
@@ -60,6 +60,15 @@ def memory_plan():
         plan = replace(plan, low_vram=mode == "1")
     print(f"GPU memory: {total_gb:.0f} GB. Using {plan.copy}, {'low-memory' if plan.low_vram else 'normal'} mode.", flush=True)
     return plan
+
+
+def models_to_offer():
+    """The models on the page. ZeroGPU loads all of them at startup, so there it is only as many as fit."""
+    wanted = [key.strip() for key in os.getenv("FLUXXEN_MODELS", "").split(",") if key.strip()]
+    if unknown := [key for key in wanted if key not in MODELS]:
+        raise SystemExit(f"FLUXXEN_MODELS has a name that isn't in config/models.yaml: {', '.join(unknown)}")
+    wanted = wanted or (ZEROGPU_MODELS if ON_ZEROGPU else MODELS)
+    return [key for key in MODELS if key in wanted]
 
 
 def is_public_space():
