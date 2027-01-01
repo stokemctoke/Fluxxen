@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import downloads
-from .models import LORA_BASES
+from .models import LORA_BASES, SHARED, pipeline_class
 
 # Your own files. Those from Hugging Face go in a folder of their own inside the first, as owner/name.
 FOLDERS = (downloads.MODELS_DIR / downloads.LORAS, Path(__file__).parent.parent / "loras")
@@ -122,6 +122,10 @@ def find(source):
     )
 
 
+def clamp(weight):
+    return max(-MAX_WEIGHT, min(MAX_WEIGHT, float(weight)))
+
+
 def choose(source, file, weight, download=True, owner=None):
     """The chosen LoRA, downloaded if needed. Only the job `owner` sees the progress."""
     source, named = parse_source(source)
@@ -146,17 +150,14 @@ def choose(source, file, weight, download=True, owner=None):
             raise LoraError(f"{source} needs you to accept its terms on Hugging Face, and an HF_TOKEN.") from None
         except Exception as error:
             raise LoraError(f"Could not download {source} ({type(error).__name__}). Try again.") from error
-    weight = max(-MAX_WEIGHT, min(MAX_WEIGHT, float(weight)))
-    return Lora(source, file, found.revision, weight, path)
+    return Lora(source, file, found.revision, clamp(weight), path)
 
 
-def check_fits(lora, transformer):
+def check_fits(lora, transformer, family="flux1"):
     """Raise LoraError unless every part of the LoRA has a matching part in the model."""
-    from diffusers import FluxPipeline
-
-    problem = LoraError(f"{lora.source} doesn't fit this model. Fluxxen needs LoRAs made for FLUX.1.")
+    problem = LoraError(f"{lora.source} doesn't fit this model. It needs LoRAs made for {SHARED[family]['name']}.")
     try:
-        state = FluxPipeline.lora_state_dict(str(Path(lora.path).parent), weight_name=Path(lora.path).name, local_files_only=True)
+        state = pipeline_class(family).lora_state_dict(str(Path(lora.path).parent), weight_name=Path(lora.path).name, local_files_only=True)
     except Exception as error:
         raise problem from error
     layers = dict(transformer.named_modules())

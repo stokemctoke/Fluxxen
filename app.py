@@ -21,30 +21,33 @@ from PIL import Image
 from engine.generate import (
     MAX_SEED, GenerationRequest, estimate_seconds, generate, generate_placeholder, note_step, split_prompts,
 )
-from engine import downloads, loras, prompt_helper
+from engine import downloads, loras, prompt_helper, sheets
 from engine.library import ITEMS, Library, LibraryError, free_space
 from engine.metadata import describe, save_png
 from engine.models import DEFAULT_MODEL, MODELS
 from engine.pipeline_manager import PipelineManager
 from engine.presets import (
-    ASPECTS, CUSTOM, DEFAULT_ASPECT, DEFAULT_QUALITY, MAX_IMAGES, MAX_TOTAL, MAX_TOTAL_ON_SPACE, MIN_SIDE,
-    MULTIPLE, QUALITIES, guidance_for, size_for, steps_for,
+    ASPECTS, CUSTOM, DEFAULT_ASPECT, DEFAULT_QUALITY, MAX_IMAGES, MAX_SHEET, MAX_TOTAL, MAX_TOTAL_ON_SPACE,
+    MIN_SIDE, MULTIPLE, QUALITIES, guidance_for, size_for, steps_for,
 )
 from engine.styles import STYLES, apply_styles, in_order
 from ui import theme
 from ui.session import Session
 
 plan = runtime.memory_plan()
+OFFERED = runtime.models_to_offer()
+START_MODEL = DEFAULT_MODEL if DEFAULT_MODEL in OFFERED else OFFERED[0]
 manager = helper = None
 if not runtime.DRY_RUN:
-    manager = PipelineManager(copy=plan.copy, low_vram=plan.low_vram, keep_all=runtime.ON_ZEROGPU)
+    manager = PipelineManager(copy=plan.copy, low_vram=plan.low_vram, keep_all=runtime.ON_ZEROGPU, models=OFFERED)
     helper = prompt_helper.PromptHelper()
     if runtime.ON_ZEROGPU:
         # Everything has to be loaded before the page opens. Elsewhere, see Startup.
-        manager.load(DEFAULT_MODEL)
+        manager.load(START_MODEL)
         helper.load()
-library = Library(plan.copy, manager, helper)
+library = Library(plan.copy, manager, helper, OFFERED)
 most_images = MAX_TOTAL_ON_SPACE if runtime.ON_SPACE else MAX_TOTAL
+most_in_sheet = MAX_TOTAL_ON_SPACE if runtime.ON_SPACE else MAX_SHEET
 if runtime.is_public_space():
     loras.ignore_token()  # or visitors could use the owner's private LoRAs
 
@@ -66,7 +69,7 @@ class Startup:
 
     def _load(self):
         try:
-            manager.load(DEFAULT_MODEL)
+            manager.load(START_MODEL)
             self.ready.set()
             print("Fluxxen is ready.", flush=True)
         except Exception as error:
@@ -167,7 +170,7 @@ def improve(prompt, rewrite, *sources):
         yield gr.update(interactive=True), *wand(), gr.skip(), gr.skip()
 
 
-PANELS = {"styles": "Styles", "loras": "LoRAs", "models": "Models"}
+PANELS = {"styles": "Styles", "loras": "LoRAs", "models": "Models", "xyz": "XYZ"}
 MANAGE = runtime.can_manage_models()
 
 
@@ -190,7 +193,7 @@ def get_lora(source, file, weight, model_key, owner=None):
     try:
         lora = loras.choose(source, file, weight, download=not runtime.DRY_RUN, owner=owner)
         if manager:
-            loras.check_fits(lora, manager.transformers[model_key])
+            loras.check_fits(lora, manager.transformers[model_key], MODELS[model_key].family)
         return lora
     except loras.LoraError as error:
         raise gr.Error(str(error), print_exception=False) from error
@@ -214,8 +217,8 @@ NO_FILE = gr.update(choices=[], value=None, visible=False)
 EMPTY_SLOT = (None, NO_FILE, 1.0)  # source, file, weight
 
 
-def look_up_lora(source, file=None):
-    """After a LoRA is chosen: its files to pick from, what to know about it, and its Remove button."""
+def look_up_lora(source, file=None, model_key=START_MODEL):
+    """After a LoRA or a model is chosen: its files to pick from, what to know about it, and its Remove button."""
     if not (source or "").strip():
         return NO_FILE, "", gr.update(visible=False)
     remove = gr.update(visible=True)
@@ -227,7 +230,7 @@ def look_up_lora(source, file=None):
     file = next((f for f in (file, typed) if f in found.files), found.best_file)
     trigger = found.trigger.replace("`", "")[:200]
     hint = f"Trigger words: `{trigger}`" if trigger else "No trigger words listed."
-    if found.base and not any(base in bases for bases in loras.LORA_BASES.values() for base in found.base):
+    if found.base and not set(found.base) & set(loras.LORA_BASES[MODELS[model_key].family]):
         hint = f"⚠ Made for `{found.base[0].replace('`', '')[:100]}`, so it may not fit."
     return gr.update(choices=sorted(found.files), value=file, visible=len(found.files) > 1), hint, remove
 
@@ -271,74 +274,220 @@ def drop_triggers(prompt, added, *sources):
     return text if text != prompt else gr.skip(), [trigger for trigger in added if trigger in kept]
 
 
-def over_limit(total):
+def over_limit(total, sheet=None):
     """What to say about more images than one click can make, or ""."""
-    return f"That is {total} images, and the most at once is {most_images}. Use fewer prompts or images." if total > most_images else ""
+    most = most_in_sheet if sheet else most_images
+    use = "fewer values" if sheet else "fewer prompts or images"
+    return f"That is {total} images, and the most at once is {most}. Use {use}." if total > most else ""
 
 
-def count_images(prompt, count):
+def in_threes(values):
+    return [tuple(values[i : i + 3]) for i in range(0, len(values), 3)]
+
+
+def count_images(prompt, count, *axes):
     """The number on Generate, and how it was worked out."""
-    prompts = len(split_prompts(prompt))
-    total = prompts * count
-    note = f"{prompts} prompts × {count} image{'s' * (count > 1)}. A blank line starts a new prompt." if prompts > 1 else ""
-    if too_many := over_limit(total):
+    prompts = split_prompts(prompt)
+    try:
+        sheet = sheets.read(in_threes(axes), prompts)
+    except sheets.SheetError as error:
+        return "Generate", gr.update(value=f"⚠ XYZ: {error}", visible=True)
+    if sheet:
+        total = sheet.count
+        sizes = " × ".join(str(length) for length, (name, _) in zip(sheet.shape, sheet.axes) if name)
+        note = f"XYZ sheet: {f'{sizes} = ' if '×' in sizes else ''}{total} images. {sheet.describe()}"
+    else:
+        total = len(prompts) * count
+        several = f"{len(prompts)} prompts × {count} image{'s' * (count > 1)}. A blank line starts a new prompt."
+        note = several if len(prompts) > 1 else ""
+    if too_many := over_limit(total, sheet):
         note = f"⚠ {too_many}"
     return f"Generate {total}" if total > 1 else "Generate", gr.update(value=note, visible=bool(note))
 
 
+def choose_axis(name, *sources):
+    """After an axis is chosen: an empty box to type values in or a list to pick from, and what to know about it."""
+    example, hint = sheets.TYPED.get(name, ("", sheets.PICKED.get(name, sheets.PROMPTS_HINT if name else "")))
+    return (
+        gr.update(value="", placeholder=example, visible=name in sheets.TYPED),
+        gr.update(value=[], choices=axis_choices(name, sources), visible=name in sheets.PICKED),
+        gr.update(value=hint, visible=bool(hint)),
+    )
+
+
+def axis_choices(name, sources):
+    if name not in sheets.LORA_FILES:
+        return sheets.fixed_choices(name, OFFERED)
+    try:
+        source, _ = loras.parse_source(sources[sheets.LORA_FILES.index(name)])
+        return sorted(loras.find(source).files) if "/" in source else list(loras.local_files())
+    except loras.LoraError:
+        return []
+
+
+def refresh_files(name, *sources):
+    """A LoRA was swapped, so an axis of its files needs the new one's."""
+    return gr.update(value=[], choices=axis_choices(name, sources)) if name in sheets.LORA_FILES else gr.skip()
+
+
+def clear_axes():
+    return ["", *choose_axis("")] * len(sheets.LETTERS)
+
+
+def sheet_guidance(model, setup_model, guidance):
+    """The chosen guidance. Left at the default, every model keeps its own default, as Dev's doesn't suit Krea."""
+    chosen = setup_model.guidance_range and guidance is not None and guidance != setup_model.guidance
+    return guidance_for(model, guidance if model is setup_model or chosen else None)
+
+
+def sheet_request(first, cell, setup_model, quality, custom_steps, guidance):
+    """One image of a sheet, without its LoRAs: the settings on the page with this cell's in their place."""
+    model = MODELS[cell.get(sheets.MODEL, setup_model.key)]
+    steps = cell.get(sheets.STEPS, steps_for(model, quality, custom_steps))
+    steps = model.steps.get(steps, steps)  # it can be a name, such as Speed
+    if steps > model.max_steps:
+        raise sheets.SheetError(f"{steps} steps is too many for {model.name}. The most is {model.max_steps}.")
+    if sheets.GUIDANCE in cell and not model.guidance_range:
+        raise sheets.SheetError(f"{model.name} has no guidance, so it can't be in a guidance sheet. Use FLUX.1 Dev or Krea.")
+    style = cell.get(sheets.STYLE)
+    return replace(
+        first,
+        prompt=cell.get(sheets.PROMPTS, first.prompt),
+        model=model.key,
+        steps=steps,
+        guidance=cell.get(sheets.GUIDANCE, sheet_guidance(model, setup_model, guidance)),
+        seed=cell.get(sheets.SEED, first.seed),
+        styles=first.styles if style is None else in_order([style]),
+    )
+
+
+def swap_words(requests, sheet):
+    """Put each cell's words in the place of the first ones, which are in the prompt already."""
+    words = dict(sheet.axes).get(sheets.WORDS)
+    if not words:
+        return requests
+    return [
+        replace(request, prompt=request.prompt.replace(words[0], cell[sheets.WORDS]))
+        for request, cell in zip(requests, sheet.cells())
+    ]
+
+
+def sheet_slots(values, cell):
+    """The LoRA slots as `lora_slots` gives them, with this cell's weights and files in their place."""
+    slots = []
+    for number, (source, file, weight) in enumerate(in_threes(values)):
+        source = (source or "").strip()
+        names = sheets.LORA_WEIGHTS[number], sheets.LORA_FILES[number]
+        if not source and any(name in cell for name in names):
+            raise sheets.SheetError(f"LoRA {number + 1} is empty. Choose one in the LoRAs panel first.")
+        weight = cell.get(names[0], weight)
+        if names[1] in cell:
+            file = cell[names[1]]
+            source = source if "/" in source else file  # a file on this computer is its own source
+        slots += [source, file, weight]
+    return lora_slots(slots)
+
+
+def quickest_order(requests, slots):
+    """Positions sorted so that models, then LoRAs, then prompts, change as little as possible. Each change takes time."""
+    models = list(dict.fromkeys(request.model for request in requests))
+    models.sort(key=lambda key: not (manager and manager.is_loaded(key)))  # the one in use first
+    families = list(dict.fromkeys(MODELS[key].family for key in models))  # each has its own text encoders to load
+    models.sort(key=lambda key: families.index(MODELS[key].family))
+    files = [tuple(slot[:2] for slot in used) for used in slots]
+    texts = [(request.final_prompt, tuple(used)) for request, used in zip(requests, slots)]  # see PipelineManager.encode
+    first_files, first_texts = list(dict.fromkeys(files)), list(dict.fromkeys(texts))
+    return sorted(
+        range(len(requests)),
+        key=lambda i: (models.index(requests[i].model), first_files.index(files[i]), first_texts.index(texts[i])),
+    )
+
+
+def create_from_page(session, *values):
+    """`create`, with the sheet's axes before the other controls."""
+    most = 3 * len(sheets.LETTERS)
+    yield from create(session, *values[most:], axes=values[:most])
+
+
 def create(
     session, prompt, model_key, aspect, width, height, count, quality, custom_steps, styles, random_seed, seed, guidance,
-    *lora_values,
+    *lora_values, axes=(),
 ):
-    """Make a batch of images one at a time, updating the page after each."""
+    """Make a batch of images or an XYZ sheet, one image at a time, updating the page after each."""
     prompts = split_prompts(prompt)
     if not prompts:
         gr.Warning("Type a prompt first.")
         return
-    total = len(prompts) * count
-    if too_many := over_limit(total):
-        gr.Warning(too_many)
-        return
-
     model = MODELS[model_key]
     size = size_for(aspect, width, height, model.max_megapixels)
+    first = GenerationRequest(
+        prompt=prompts[0],
+        model=model.key,
+        width=size[0],
+        height=size[1],
+        steps=steps_for(model, quality, custom_steps),
+        guidance=guidance_for(model, guidance),
+        seed=random.randint(0, MAX_SEED) if random_seed or seed is None else int(seed),
+        count=count,
+        styles=in_order(styles),
+    )
+    try:
+        sheet = sheets.read(in_threes(axes), prompts)
+        total = sheet.count if sheet else len(prompts) * count
+        if too_many := over_limit(total, sheet):
+            gr.Warning(too_many)
+            return
+        if sheet:
+            first = replace(first, count=1)
+            cells = sheet.cells()
+            requests = swap_words([sheet_request(first, cell, model, quality, custom_steps, guidance) for cell in cells], sheet)
+            slots = [sheet_slots(lora_values, cell) for cell in cells]
+            if len({MODELS[request.model].family for request, used in zip(requests, slots) if used}) > 1:
+                raise sheets.SheetError("A LoRA only fits the kind of model it was made for. Remove it, or compare models of one kind.")
+            order = quickest_order(requests, slots)
+        else:
+            requests = [request for prompt in prompts for request in replace(first, prompt=prompt).each()]
+            slots = [lora_slots(lora_values)] * total
+            order = range(total)
+    except sheets.SheetError as error:
+        gr.Warning(f"XYZ: {error}")
+        return
+
     stop_file = runtime.stop_file(session.job)
-    steps = steps_for(model, quality, custom_steps)
-    batch = session.start(total, size, f"{model.name} {plan.copy}", steps)
+    steps = [requests[position].steps for position in order]
+    batch = session.start(size, f"{model.name} {plan.copy}", steps, sheet, order if sheet else ())
 
     if not startup.ready.is_set():
         session.status = "Getting ready. Your image starts by itself after that…"
         yield render(session)
         if not startup.wait(stop_file):
             return
+    model = MODELS[requests[order[0]].model]
     if manager and not manager.is_loaded(model.key):
         session.status = f"Loading {model.name}…"
         yield render(session)
         manager.ensure(model.key)  # here, so that the image's time doesn't include it
 
-    chosen = []
-    for source, file, weight in lora_slots(lora_values):
-        session.status = f"Getting LoRA {source}…"
-        yield render(session)
-        chosen.append(get_lora(source, file, weight, model.key, session.job))
-    if len({(lora.source, lora.file) for lora in chosen}) < len(chosen):
-        raise gr.Error("The same LoRA is in two slots. Use one slot and raise its weight.", print_exception=False)
+    chosen = {}  # every LoRA is fetched before the first image, so that a problem shows at once
+    for source, file, weight in [slot for position in order for slot in slots[position]]:
+        if (source, file) not in chosen:
+            session.status = f"Getting LoRA {source}…"
+            yield render(session)
+            chosen[source, file] = get_lora(source, file, weight, model.key, session.job)
+    for position, used in enumerate(slots):
+        picked = tuple(replace(chosen[source, file], weight=loras.clamp(weight)) for source, file, weight in used)
+        if len({(lora.source, lora.file) for lora in picked}) < len(picked):
+            raise gr.Error("The same LoRA is in two slots. Use one slot and raise its weight.", print_exception=False)
+        requests[position] = replace(requests[position], loras=picked)
 
-    first = GenerationRequest(
-        prompt=prompts[0],
-        model=model.key,
-        width=size[0],
-        height=size[1],
-        steps=steps,
-        guidance=guidance_for(model, guidance),
-        seed=random.randint(0, MAX_SEED) if random_seed or seed is None else int(seed),
-        count=count,
-        styles=in_order(styles),
-        loras=tuple(chosen),
-    )
-    requests = [request for prompt in prompts for request in replace(first, prompt=prompt).each()]
-
-    for number, request in enumerate(requests, start=1):
+    for number, position in enumerate(order, start=1):
+        request, model = requests[position], MODELS[requests[position].model]
+        if manager and not manager.is_loaded(model.key):
+            session.status = f"Loading {model.name}…"
+            yield render(session)
+            manager.ensure(model.key)
+            if stop_file.exists():
+                return
         progress = f"Creating image {number} of {total}" if total > 1 else "Creating"
         session.status = f"{progress} with {model.name}…"
         yield render(session)
@@ -376,20 +525,66 @@ def batch_zip(batch):
         with zipfile.ZipFile(path, "w") as file:  # PNGs are compressed already
             for item in batch.items:
                 file.write(item["path"], Path(item["path"]).name)
+            if picture := sheet_picture(batch):
+                file.write(picture, Path(picture).name)
         batch.zip = str(path)
     return batch.zip
+
+
+def sheet_notes(batch):
+    """What a sheet's labels leave out: the prompt, and the settings that its axes don't change."""
+    names, every = [name for name, _ in batch.sheet.axes], [item["settings"] for item in batch.items]
+
+    def values(key, axis=None, among=every):
+        """The values in use, as text. More than one if they follow the model."""
+        found = dict.fromkeys(f"{one[key]:g}" if isinstance(one[key], float) else str(one[key]) for one in among)
+        return "" if axis in names else "/".join(found)
+
+    first = every[0]
+    parts = ["" if sheets.MODEL in names else f"{MODELS[first['model']].name} {first['copy']}", f"{first['width']} × {first['height']}"]
+    parts += [f"{text} steps" for text in [values("steps", sheets.STEPS)] if text]
+    guided = [one for one in every if MODELS[one["model"]].guidance_range]  # the others ignore it
+    parts += [f"guidance {text}" for text in [values("guidance", sheets.GUIDANCE, guided)] if text]
+    parts += [f"seed {text}" for text in [values("seed", sheets.SEED)] if text]
+    parts += [] if sheets.STYLE in names else first["styles"]
+    weights = {}
+    for one in every:
+        for lora in one["loras"]:
+            weights.setdefault(lora["file"].removesuffix(".safetensors"), set()).add(lora["weight"])
+    if not {*sheets.LORA_FILES} & {*names}:
+        parts += [f"{name} {min(used):g}" if len(used) == 1 and not {*sheets.LORA_WEIGHTS} & {*names} else name for name, used in weights.items()]
+    settings = " · ".join(part for part in parts if part)
+    return [settings] if sheets.PROMPTS in names else [" ".join(first["prompt"].split()), settings]
+
+
+def sheet_picture(batch):
+    """A finished sheet as one labelled picture, or None."""
+    if not batch or not batch.sheet or batch.running or not batch.items:
+        return None
+    if not batch.picture:
+        pictures = {place: item["path"] for place, item in batch.placed().items()}
+        path = runtime.outputs_dir() / f"{datetime.now():%H%M%S}-sheet-{uuid4().hex[:6]}.jpg"
+        sheets.draw(batch.sheet, batch.size, pictures, sheet_notes(batch)).save(path, quality=93, subsampling=0)
+        batch.picture = str(path)
+    return batch.picture
+
+
+def grid_images(batch):
+    """What the grid shows, as (path, caption). Images that aren't made yet are empty slots of the right shape."""
+    placed = batch.placed()
+    captions = batch.sheet.captions() if batch.sheet else [None] * batch.slots
+    return [(placed[place]["path"] if place in placed else waiting_image(batch.size), captions[place]) for place in range(batch.slots)]
 
 
 def render(session):
     """Everything on the page that depends on the session, in the order of `view`."""
     batch, shown = session.batch, session.shown()
-    grid = [item["path"] for item in batch.items] + [waiting_image(batch.size)] * batch.waiting if batch else []
     items = session.items()
-    zipped = batch_zip(batch)
+    zipped, picture = batch_zip(batch), sheet_picture(batch)
     return (
         gr.update(value=shown and shown["path"], visible=bool(shown) or not batch),
         gr.update(
-            value=[(path, None) for path in grid], visible=bool(batch) and not shown,
+            value=grid_images(batch) if batch else [], visible=bool(batch) and not shown,
             columns=batch.columns if batch else 1, selected_index=None,
         ),
         session.status or describe_view(batch, shown),
@@ -397,6 +592,7 @@ def render(session):
         *[gr.update(visible=bool(shown))] * 3,
         gr.update(value=shown and shown["path"], visible=bool(shown)),
         gr.update(value=zipped, visible=bool(zipped)),
+        gr.update(value=picture, visible=bool(picture)),
         gr.update(value=[(item["path"], None) for item in items], visible=bool(items), selected_index=None),
         theme.batch_css(session),
     )
@@ -405,15 +601,21 @@ def render(session):
 def describe_view(batch, shown):
     if shown:
         settings = shown["settings"]
-        return f"Seed {settings['seed']} · {batch.model_name} · {shown['seconds']:.1f} s"
+        caption = ""
+        if batch.sheet:
+            place = next(place for place, item in batch.placed().items() if item is shown)
+            caption = f"{batch.sheet.captions()[place]} · "
+        return f"{caption}Seed {settings['seed']} · {MODELS[settings['model']].name} {settings['copy']} · {shown['seconds']:.1f} s"
     if batch:
-        return f"{len(batch.items)} images · {batch.model_name} · {sum(i['seconds'] for i in batch.items):.1f} s"
+        made = batch.sheet.describe() if batch.sheet else batch.model_name
+        return f"{len(batch.items)} images · {made} · {sum(i['seconds'] for i in batch.items):.1f} s"
     return ""
 
 
 def open_from_grid(session, event: gr.SelectData):
-    if session.batch and event.index < len(session.batch.items):  # not an empty slot
-        session.open(session.batch.items[event.index])
+    item = session.batch and session.batch.placed().get(event.index)
+    if item:  # not an empty slot
+        session.open(item)
     return render(session)
 
 
@@ -461,7 +663,7 @@ def preview_prompt(prompt, styles):
 def setup_label(model_key, aspect, quality, count):
     """The Setup heading, which says what is chosen even while the panel is closed."""
     images = f"{count} image{'s' * (count > 1)}"
-    return gr.update(label=f"Setup · {MODELS[model_key].name.split()[-1]} · {aspect} · {quality} · {images}")
+    return gr.update(label=f"Setup · {MODELS[model_key].name.removeprefix("FLUX.1 ")} · {aspect} · {quality} · {images}")
 
 
 def list_active(styles, *lora_values):
@@ -566,8 +768,8 @@ def forget(session):
         for item in session.items():
             Path(item["path"]).unlink(missing_ok=True)
         for batch in session.batches:
-            if batch.zip:
-                Path(batch.zip).unlink(missing_ok=True)
+            for file in filter(None, (batch.zip, batch.picture)):
+                Path(file).unlink(missing_ok=True)
 
 
 def running(active):
@@ -590,11 +792,13 @@ def show_progress(session):
     batch = session.running()
     if not batch or not batch.steps:
         return theme.progress_css(0)
-    done = max(runtime.steps_done(batch.id), len(batch.items) * batch.steps)
+    before = sum(batch.steps[: len(batch.items)])  # in the images that are finished
+    done = max(runtime.steps_done(batch.id), before)
     slot = None
-    if batch is session.batch and not session.item:  # the grid on screen is the one being made
-        slot = len(batch.items), done / batch.steps - len(batch.items)
-    return theme.progress_css(done / (batch.steps * batch.count), slot)
+    number = len(batch.items)
+    if number < batch.count and batch is session.batch and not session.item:  # the grid on screen is the one being made
+        slot = batch.place(number), (done - before) / batch.steps[number]
+    return theme.progress_css(done / sum(batch.steps), slot)
 
 
 def begin(session):
@@ -649,20 +853,20 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                 [], show_label=False, label="In use. Untick to remove.", container=False, visible=False, elem_id="active",
                 elem_classes="chips",
             )
-            first_label = setup_label(DEFAULT_MODEL, DEFAULT_ASPECT, DEFAULT_QUALITY, 1)["label"]
+            first_label = setup_label(START_MODEL, DEFAULT_ASPECT, DEFAULT_QUALITY, 1)["label"]
             with gr.Accordion(first_label, open=False, elem_id="setup") as setup:
                 model = gr.Radio(
-                    [(f"{m.name} ({m.licence})", key) for key, m in MODELS.items()], value=DEFAULT_MODEL, label="Model",
+                    [(f"{m.name} ({m.licence})", key) for key in OFFERED for m in [MODELS[key]]], value=START_MODEL, label="Model",
                 )
                 aspect = gr.Radio([*ASPECTS, CUSTOM], value=DEFAULT_ASPECT, label="Aspect Ratio")
                 with gr.Row(visible=False) as custom_size:
                     width = gr.Number(1024, label="Width", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
                     height = gr.Number(1024, label="Height", precision=0, minimum=MIN_SIDE, step=MULTIPLE)
                 with gr.Row():
-                    quality = gr.Radio(step_choices(DEFAULT_MODEL), value=DEFAULT_QUALITY, label="Steps", scale=3)
+                    quality = gr.Radio(step_choices(START_MODEL), value=DEFAULT_QUALITY, label="Steps", scale=3)
                     count = gr.Radio(list(range(1, MAX_IMAGES + 1)), value=1, label="Images", scale=2)
                 custom_steps = gr.Slider(
-                    1, MODELS[DEFAULT_MODEL].max_steps, value=MODELS[DEFAULT_MODEL].steps[DEFAULT_QUALITY], step=1,
+                    1, MODELS[START_MODEL].max_steps, value=MODELS[START_MODEL].steps[DEFAULT_QUALITY], step=1,
                     label="Number of steps", visible=False, elem_id="steps",
                 )
                 with gr.Row():
@@ -670,10 +874,10 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                     seed = gr.Number(0, label="Seed", precision=0, minimum=0, maximum=MAX_SEED, visible=False, elem_id="seed")
                     guidance = gr.Slider(
                         1, 10, value=3.5, step=0.1, label="Guidance", info="How closely to follow the prompt",
-                        visible=MODELS[DEFAULT_MODEL].guidance_range is not None, elem_id="guidance",
+                        visible=MODELS[START_MODEL].guidance_range is not None, elem_id="guidance",
                     )
                 setup_note = gr.Markdown(
-                    describe_setup(DEFAULT_MODEL, DEFAULT_ASPECT, None, None, DEFAULT_QUALITY, None)[0], elem_id="setup-note"
+                    describe_setup(START_MODEL, DEFAULT_ASPECT, None, None, DEFAULT_QUALITY, None)[0], elem_id="setup-note"
                 )
             with gr.Column(elem_id="stage"):
                 # In here, so that it stays in sight when Generate scrolls to the image
@@ -694,6 +898,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                     reuse = gr.Button("Reuse settings", size="sm", visible=False, elem_id="reuse")
                     download = gr.DownloadButton("Download", size="sm", visible=False, elem_id="download")
                     download_batch = gr.DownloadButton("Download batch", size="sm", visible=False, elem_id="download-batch")
+                    download_sheet = gr.DownloadButton("Download sheet", size="sm", visible=False, elem_id="download-sheet")
             strip = gr.Gallery(
                 label="History", show_label=False, format="png", columns=8, fit_columns=False, height="auto", object_fit="cover", allow_preview=False,
                 interactive=False, visible=False, buttons=[], elem_id="history",
@@ -711,7 +916,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                 gr.Markdown("## LoRAs")
                 own_loras = [*loras.local_files(), *loras.my_loras()]
                 gr.Markdown(
-                    f"{'Choose one of yours, or type' if own_loras else 'Type'} a Hugging Face LoRA made for FLUX.1 as "
+                    f"{'Choose one of yours, or type' if own_loras else 'Type'} a Hugging Face LoRA made for the model you use, as "
                     "`owner/name`. Links work too.",
                     elem_id="loras-note",
                 )
@@ -747,12 +952,30 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
                                 keep_button = gr.Button("Keep", size="sm", min_width=80)
                     model_rows[key] = row, text, get_button, delete_button, question, warning, sure_button, keep_button
                 gr.Markdown("The model in use can't be deleted. Make an image with another one first." if MANAGE else "", visible=MANAGE, elem_id="models-note")
+            with gr.Column(elem_id="xyz-panel", elem_classes="side-panel"):
+                gr.Markdown("## XYZ")
+                gr.Markdown(
+                    "Compares settings in one labelled sheet, with an image for every combination. Everything else comes "
+                    f"from the page. The most is {most_in_sheet} images.",
+                    elem_id="xyz-note",
+                )
+                axis_rows = []
+                for letter, place in zip(sheets.LETTERS, ("across", "down", "one block for each value")):
+                    with gr.Column(elem_id=f"axis-{letter.lower()}", elem_classes="axis"):
+                        axis = gr.Dropdown([("Not used", ""), *sheets.AXES], value="", label=f"{letter}, {place}")
+                        # Custom values, because the page can still send a LoRA's old files just after it is swapped.
+                        typed = gr.Textbox(label=f"{letter} values", lines=2, max_lines=6, visible=False)
+                        picks = gr.Dropdown([], value=[], label=f"{letter} values", multiselect=True, visible=False, allow_custom_value=True)
+                        axis_hint = gr.Markdown(visible=False, elem_classes="axis-hint")
+                    axis_rows.append((axis, typed, picks, axis_hint))
+                clear_button = gr.Button("Clear all", size="sm", elem_id="clear-axes")
 
-    view = [result, grid, info, back, full_size, seed_button, reuse, download, download_batch, strip, batch_style]
+    view = [result, grid, info, back, full_size, seed_button, reuse, download, download_batch, download_sheet, strip, batch_style]
     controls = [
         prompt, model, aspect, width, height, count, quality, custom_steps, styles, random_seed, seed, guidance,
         *[control for source, file, weight, *_ in lora_rows for control in (source, file, weight)],
     ]
+    axis_controls = [control for row in axis_rows for control in row[:3]]
     buttons = [generate_button, stop_button, ticker, progress_style, downloads_bar]
     quick = {"show_progress": "hidden", "api_visibility": "private"}
 
@@ -760,7 +983,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     on_gpu = {"concurrency_id": "gpu", "concurrency_limit": 4 if runtime.ON_ZEROGPU else 1}
 
     creating = generate_button.click(begin, session, [*buttons, session], queue=False, **quick).then(
-        create, [session, *controls], view, **quick, **on_gpu,
+        create_from_page, [session, *axis_controls, *controls], view, **quick, **on_gpu,
     )
     # Gradio 6.34 doesn't run `then` after an error, so each outcome is handled separately.
     creating.success(finish, session, [*buttons, *view], queue=False, **quick)
@@ -778,7 +1001,7 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     summary = [model, aspect, quality, count]
     gr.on([control.change for control in summary], setup_label, summary, setup, queue=False, **quick)
     gr.on(
-        [prompt.change, count.change], count_images, [prompt, count], [generate_button, images_note],
+        [prompt.change, count.change, *[control.change for control in axis_controls]], count_images, [prompt, count, *axis_controls], [generate_button, images_note],
         trigger_mode="always_last", queue=False, **quick,
     )
     # `input` is only the visitor's own choice, so that Reuse settings isn't overwritten by the defaults.
@@ -795,7 +1018,8 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     slots_view = [shown_slots, slot_style, add_button]
     for number, (source, file, weight, remove, hint) in enumerate(lora_rows):
         # `file` is passed so that Reuse settings keeps the file it restored.
-        source.change(look_up_lora, [source, file], [file, hint, remove], queue=False, **quick)
+        # The model matters too, because a LoRA only fits the family it was made for.
+        gr.on([source.change, model.change], look_up_lora, [source, file, model], [file, hint, remove], queue=False, **quick)
         source.change(
             drop_triggers, [prompt, added_triggers, *lora_sources], [prompt, added_triggers], queue=False, **quick,
         )
@@ -808,6 +1032,12 @@ with gr.Blocks(title="Fluxxen", delete_cache=(3600, 86400)) as demo:
     )
     gr.on([source.change for source in lora_sources], show_slots, [shown_slots, *lora_sources], slots_view, queue=False, **quick)
     add_button.click(add_slot, [shown_slots, *lora_sources], slots_view, queue=False, **quick)
+
+    for axis, typed, picks, axis_hint in axis_rows:
+        axis.input(choose_axis, [axis, *lora_sources], [typed, picks, axis_hint], queue=False, **quick)
+        gr.on([source.change for source in lora_sources], refresh_files, [axis, *lora_sources], picks, queue=False, **quick)
+    # An image from a sheet is made again on its own, so Reuse settings clears the axes too.
+    gr.on([clear_button.click, reuse.click], clear_axes, None, [control for row in axis_rows for control in row], queue=False, **quick)
 
     in_use = [styles, *[control for source, _, weight, *_ in lora_rows for control in (source, weight)]]
     gr.on([control.change for control in in_use], list_active, in_use, active, trigger_mode="always_last", queue=False, **quick)

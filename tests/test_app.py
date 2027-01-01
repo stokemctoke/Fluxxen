@@ -18,7 +18,7 @@ from PIL import Image
 import app
 import runtime
 from scripts import install_packages, launch
-from engine import downloads, library, loras, prompt_helper
+from engine import downloads, library, loras, prompt_helper, sheets
 from engine.generate import MAX_SEED, GenerationRequest, estimate_seconds
 from engine.metadata import read_png
 from engine.models import CONFIG, DEFAULT_MODEL, MODELS, SHARED, ZEROGPU_PLAN, MemoryPlan
@@ -39,6 +39,7 @@ REPOS = {
     "me/many": loras.Found("me/many", {f"many_{n:09}.safetensors": 3e8 for n in (500, 3000, 1000)}, "abc", "M4NY", ("black-forest-labs/FLUX.1-dev",)),
     "me/one": loras.Found("me/one", {"One.safetensors": 3e8, "one_000000900.safetensors": 3e8}, "def"),
     "me/other": loras.Found("me/other", {"x.safetensors": 3e8}, "123", "xyz", ("krea/Krea-2-Raw",)),
+    "me/klein": loras.Found("me/klein", {"klein.safetensors": 3e8}, "789", "", ("black-forest-labs/FLUX.2-klein-base-4B",)),
     "me/huge": loras.Found("me/huge", {"model.safetensors": 2e10}, "456"),
 }
 
@@ -58,6 +59,9 @@ def request(**changes):
     return GenerationRequest(**values | changes)
 
 
+UNUSED = ("", "", [])  # an axis as it is on the page: its name, typed values and picked values
+
+
 def create(prompt, session=None, **changes):
     """Run a job the way the page does, and return the session."""
     session = session or Session()
@@ -66,8 +70,9 @@ def create(prompt, session=None, **changes):
         model_key=DEFAULT_MODEL, aspect=DEFAULT_ASPECT, width=None, height=None, count=1, quality=DEFAULT_QUALITY,
         custom_steps=None, styles=[], random_seed=True, seed=None, guidance=None, loras=[],
     )
+    axes = [value for axis in [*changes.pop("axes", ()), UNUSED, UNUSED, UNUSED][:3] for value in axis]
     *values, slots = (values | changes).values()
-    for _ in app.create(session, prompt, *values, *[value for slot in slots for value in slot]):
+    for _ in app.create(session, prompt, *values, *[value for slot in slots for value in slot], axes=axes):
         pass
     app.finish(session)
     return session
@@ -296,7 +301,7 @@ def test_fixed_seed_is_used():
     assert [item["settings"]["seed"] for item in session.items()] == [42, 43]
 
 
-@pytest.mark.parametrize("model, asked, used", [("flux1-dev", 5, 5), ("flux1-dev", 99, 10), ("flux1-dev", None, 3.5), ("flux1-krea-dev", None, 4.5), ("flux1-schnell", 5, 0)])
+@pytest.mark.parametrize("model, asked, used", [("flux1-dev", 5, 5), ("flux1-dev", 99, 10), ("flux1-dev", None, 3.5), ("flux1-krea-dev", None, 4.5), ("flux1-schnell", 5, 0), ("flux2-klein-4b", 5, 1)])
 def test_guidance_suits_the_model(model, asked, used):
     session = create("a cat", model_key=model, guidance=asked)
     assert session.shown()["settings"]["guidance"] == used
@@ -309,6 +314,8 @@ def test_guidance_suits_the_model(model, asked, used):
         dict(model_key="flux1-krea-dev"),
         dict(model_key="flux1-dev", aspect=CUSTOM, width=640, height=960, quality=CUSTOM, custom_steps=33),
         dict(model_key="flux1-schnell"),
+        dict(model_key="flux2-klein-4b", quality="Speed"),
+        dict(model_key="flux3-klein", quality="Quality"),
         dict(model_key="flux1-dev", loras=[("me/many", "many_000000500.safetensors", 0.8), ("me/one", None, -1.5)]),
     ],
 )
@@ -734,7 +741,7 @@ def test_too_many_images_are_refused(monkeypatch):
 
 @pytest.mark.parametrize("count, columns", [(1, 1), (2, 2), (4, 2), (5, 3), (9, 3), (10, 4), (16, 4)])
 def test_the_grid_suits_the_batch(count, columns):
-    assert Session().start(count, (64, 64), "").columns == columns
+    assert Session().start((64, 64), "", [4] * count).columns == columns
 
 
 def test_every_prompt_gets_the_wand_and_trigger_words(monkeypatch):
@@ -771,6 +778,10 @@ def shelf(models_dir, monkeypatch):
     from threading import RLock
 
     monkeypatch.setattr(library, "free_space", lambda: 14e9)
+    monkeypatch.setattr(downloads, "files_in", lambda repo, revision, folder, wanted, last: [downloads.File(repo, last, revision, folder, 1)])
+    text_encoders = models_dir.path / "Shared" / "flux1" / "model_index.json"
+    text_encoders.parent.mkdir(parents=True)
+    text_encoders.touch()
     manager = SimpleNamespace(lock=RLock(), is_loaded=lambda key: key == DEFAULT_MODEL)
     return library.Library("Q8", manager, prompt_helper.PromptHelper())
 
@@ -797,13 +808,249 @@ def test_what_is_needed_cannot_be_deleted(shelf):
     shelf.download("flux1-schnell-Q8")
     finish_downloads(shelf)
     shared = shelf._last_file(library.ITEMS["shared-flux1"])
-    shared.path.parent.mkdir(parents=True)
-    shared.path.touch()
     for key in ("flux1-schnell-Q8", "shared-flux1"):
         assert not shelf.rows()[key].can_delete
         with pytest.raises(library.LibraryError):
             shelf.delete(key)
     assert shared.path.exists() and library.ITEMS["flux1-schnell-Q8"].file.path.exists()
+
+
+def test_another_family_brings_its_own_text_encoders(shelf, models_dir, monkeypatch):
+    klein, shared = "flux2-klein-4b-Q8", "shared-flux2-klein-4b"
+    monkeypatch.setattr(library, "free_space", lambda: 13e9)
+    with pytest.raises(library.LibraryError, match="needs 14 GB free"):  # 4.3 for the model, 8.2 for the rest
+        shelf.download(klein)
+    monkeypatch.setattr(library, "free_space", lambda: 14e9)
+    shelf.download(klein)
+    finish_downloads(shelf)
+    assert models_dir.fetched == ["model_index.json", "flux-2-klein-4b-Q8_0.gguf"]
+    assert not shelf.rows()[shared].can_delete and "FLUX.2 Klein 4B" in shelf.rows()[shared].text
+    shelf.delete(klein)
+    assert shelf.rows()[shared].can_delete  # nothing uses them now
+    shelf.delete(shared)
+    assert not shelf.rows()["shared-flux1"].can_delete
+
+
+def test_text_encoders_from_two_places_are_deleted_together(shelf, models_dir, monkeypatch):
+    monkeypatch.setattr(library, "free_space", lambda: 99e9)
+    shelf.download("flux3-klein-Q8")
+    finish_downloads(shelf)
+    folder = models_dir.path / "Shared" / "flux3-klein"
+    assert (folder / "text_encoder" / "config.json").is_file() and (folder / "vae" / "config.json").is_file()
+    shelf.delete("flux3-klein-Q8")
+    shelf.delete("shared-flux3-klein")
+    assert not [path for path in folder.rglob("*") if path.is_file() and ".cache" not in path.parts]
+
+
+def test_only_the_wanted_files_are_downloaded(monkeypatch):
+    asked = []
+    monkeypatch.setattr(downloads, "files_in", lambda repo, revision, folder, wanted, last: asked.append((folder, wanted, last)) or [])
+    library.shared_files("flux3-klein")
+    (text, wants_text, _), (rest, wants_rest, last) = asked
+    assert (text, rest, last) == ("Shared/flux3-klein/text_encoder", "Shared/flux3-klein", "vae/config.json")
+    assert wants_text("model-00001-of-00002.safetensors") and wants_text("tokenizer.json") and not wants_text("README.md")
+    assert wants_rest("vae/config.json") and not wants_rest("transformer/config.json")
+
+
+def test_flux3_makes_the_same_image_as_diffusers(tmp_path):
+    """Our pipeline against the modular one it replaces, with tiny random models."""
+    pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    import gguf
+    import torch
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler, Flux3Transformer2DModel, GGUFQuantizationConfig
+    from diffusers.modular_pipelines.flux3.modular_blocks_flux3_distilled import Flux3DistilledAutoBlocks
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast, Qwen3VLConfig, Qwen3VLForConditionalGeneration
+
+    from engine.models import pipeline_class
+
+    torch.manual_seed(0)
+    words = {word: number for number, word in enumerate(["<pad>", "<end>", "<unk>", "a", "cat", "user", "assistant"])}
+    text = Tokenizer(models.WordLevel(words, unk_token="<unk>"))
+    text.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=text, pad_token="<pad>", eos_token="<end>", unk_token="<unk>")
+    tokenizer.chat_template = "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}assistant"
+    size = dict(hidden_size=16, intermediate_size=16, num_heads=2, num_attention_heads=2)
+    encoder = Qwen3VLForConditionalGeneration(Qwen3VLConfig(
+        text_config=dict(
+            vocab_size=7, num_hidden_layers=36, num_key_value_heads=2, head_dim=8, **size,
+            rope_scaling={"rope_type": "default", "mrope_interleaved": True, "mrope_section": [2, 1, 1]},
+        ),
+        vision_config=dict(depth=1, out_hidden_size=16, deepstack_visual_indexes=[0], num_position_embeddings=16, **size),
+    )).eval()
+    vae = AutoencoderKLFlux2(block_out_channels=(8, 8, 8, 8), norm_num_groups=4, layers_per_block=1, latent_channels=32).eval()
+    transformer = Flux3Transformer2DModel(
+        num_layers=1, num_single_layers=1, attention_head_dim=32, num_attention_heads=2, joint_attention_dim=128,
+        axes_dims_rope=(8, 8, 8, 8), flow_map=True,
+    ).to(torch.bfloat16)
+
+    folder = tmp_path / "flux3"
+    encoder.save_pretrained(folder / "text_encoder")
+    tokenizer.save_pretrained(folder / "text_encoder")
+    vae.save_pretrained(folder / "vae")
+    ours = pipeline_class("flux3-klein").from_pretrained(folder, transformer=transformer, dtype=torch.bfloat16)
+    ours.scheduler = FlowMatchEulerDiscreteScheduler(**MODELS["flux3-klein"].scheduler)
+    steps = []
+    embeds, _ = ours.encode_prompt("a cat", max_sequence_length=4096)
+    draw = lambda: ours(
+        prompt_embeds=embeds, width=256, height=320, num_inference_steps=4, guidance_scale=1.0, max_sequence_length=4096,
+        generator=torch.Generator("cpu").manual_seed(7), callback_on_step_end=lambda pipe, step, time, values: steps.append(step),
+    ).images[0]
+    image = draw()
+
+    class Processor:  # stands in for the one that also reads images, which needs torchvision
+        def __init__(self):
+            self.tokenizer, self.apply_chat_template = tokenizer, tokenizer.apply_chat_template
+
+    blocks = Flux3DistilledAutoBlocks()
+    blocks.sub_blocks.pop("prompt_upsampler")
+    theirs = blocks.init_pipeline()
+    theirs.update_components(
+        text_encoder=ours.text_encoder, tokenizer=Processor(), vae=ours.vae, transformer=transformer,
+    )
+    expected = theirs(
+        prompt="a cat", width=256, height=320, num_inference_steps=4, generator=torch.Generator("cpu").manual_seed(7), output="images",
+    )[0]
+    assert steps == [0, 1, 2, 3] and image.size == (256, 320)
+    assert image.tobytes() == expected.tobytes()
+    assert theirs.scheduler.config.shift == ours.scheduler.config.shift
+
+    # The app loads compressed GGUF files, whose weights are bytes. BF16 is a GGUF type that loses nothing, so the
+    # image must not change.
+    writer = gguf.GGUFWriter(tmp_path / "tiny.gguf", "flux")
+    for name, weight in transformer.state_dict().items():
+        writer.add_tensor(name, gguf.quantize(weight.float().numpy(), gguf.GGMLQuantizationType.BF16), raw_dtype=gguf.GGMLQuantizationType.BF16)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    transformer.save_config(tmp_path / "config")
+    ours.register_modules(transformer=Flux3Transformer2DModel.from_single_file(
+        tmp_path / "tiny.gguf", config=str(tmp_path / "config"), dtype=torch.bfloat16,
+        quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+    ))
+    assert ours.transformer.dtype == torch.uint8
+    assert draw().tobytes() == expected.tobytes()
+
+
+def test_models_that_are_not_offered_are_not_listed(models_dir):
+    rows = library.Library("Q6", models=["flux1-schnell"]).rows()
+    assert {key for key, row in rows.items() if row.visible} == {"flux1-schnell-Q6", "shared-flux1", "helper"}
+
+
+def test_the_models_to_offer_can_be_chosen(monkeypatch):
+    monkeypatch.delenv("FLUXXEN_MODELS", raising=False)
+    assert runtime.models_to_offer() == list(MODELS)
+    monkeypatch.setattr(runtime, "ON_ZEROGPU", True)
+    assert runtime.models_to_offer() == ["flux1-schnell", "flux1-dev", "flux1-krea-dev"]
+    monkeypatch.setenv("FLUXXEN_MODELS", "flux2-klein-4b, flux1-schnell")
+    assert runtime.models_to_offer() == ["flux1-schnell", "flux2-klein-4b"]
+    monkeypatch.setenv("FLUXXEN_MODELS", "flux9")
+    with pytest.raises(SystemExit, match="flux9"):
+        runtime.models_to_offer()
+
+
+def test_a_lora_for_another_family_gets_a_warning():
+    hint = lambda source, model: app.look_up_lora(source, None, model)[1]
+    assert "may not fit" in hint("me/klein", "flux1-dev") and "may not fit" in hint("me/many", "flux2-klein-4b")
+    assert "may not fit" not in hint("me/klein", "flux2-klein-4b") + hint("me/many", "flux1-schnell")
+
+
+def test_setup_names_the_model_in_full():
+    names = [app.setup_label(key, "Square 1:1", "Speed", 1)["label"].split(" · ")[1] for key in MODELS]
+    assert names == ["Schnell", "Dev", "Krea", "FLUX.2 Klein 4B", "FLUX.3 Klein"]
+
+
+class FakePipe:
+    def __init__(self, transformer, results):
+        self.transformer, self.results = transformer, results
+
+    def register_modules(self, transformer):
+        self.transformer = transformer
+
+    def encode_prompt(self, prompt, max_sequence_length):
+        return self.results
+
+
+@pytest.fixture
+def fake_manager(monkeypatch):
+    """A manager that loads nothing real. `log` says what it would have downloaded and loaded."""
+    from engine.pipeline_manager import PipelineManager
+
+    log = []
+
+    class Manager(PipelineManager):
+        def _download_together(self, keys):
+            log.append(("get", *keys))
+
+        def _download(self, key):
+            return key
+
+        def _load_transformer(self, key, path):
+            log.append(("load", key))
+            return SimpleNamespace(key=key, to=lambda device: None)
+
+        def _load_pipeline(self, family, transformer):
+            log.append(("text encoders", family))
+            return FakePipe(transformer, ("embeds", "pooled", "ids") if family == "flux1" else ("embeds", "ids"))
+
+        def _free_memory(self):
+            pass
+
+        def _scheduler(self, key):
+            return key
+
+    return Manager, log
+
+
+def test_switching_family_replaces_the_text_encoders(fake_manager):
+    Manager, log = fake_manager
+    manager = Manager()
+    manager.load("flux1-schnell")
+    manager.ensure("flux1-dev")
+    assert ("text encoders", "flux1") in log and len(log) == 4
+    log.clear()
+    pipe = manager.ensure("flux2-klein-4b")
+    assert log == [("get", "flux2-klein-4b"), ("load", "flux2-klein-4b"), ("text encoders", "flux2-klein-4b")]
+    assert list(manager.pipes) == ["flux2-klein-4b"] and list(manager.transformers) == ["flux2-klein-4b"]
+    assert pipe.transformer.key == pipe.scheduler == "flux2-klein-4b"
+
+
+def test_a_failed_switch_can_be_tried_again(fake_manager, monkeypatch):
+    Manager, log = fake_manager
+    manager = Manager()
+    manager.load("flux1-schnell")
+    working = Manager._load_pipeline
+    monkeypatch.setattr(Manager, "_load_pipeline", lambda *args: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        manager.ensure("flux2-klein-4b")
+    assert not manager.is_loaded("flux2-klein-4b")
+    monkeypatch.setattr(Manager, "_load_pipeline", working)
+    assert manager.ensure("flux2-klein-4b").transformer.key == "flux2-klein-4b"
+    assert manager.ensure("flux1-dev").transformer.key == "flux1-dev"
+
+
+def test_zerogpu_keeps_every_family_loaded(fake_manager):
+    Manager, log = fake_manager
+    manager = Manager(keep_all=True, models=["flux1-schnell", "flux2-klein-4b"])
+    manager.load("flux1-schnell")
+    log.clear()
+    for key in ("flux2-klein-4b", "flux1-schnell"):
+        assert manager.ensure(key).transformer.key == key
+    assert not log
+    with pytest.raises(ValueError):
+        manager.ensure("flux1-dev")
+
+
+def test_each_family_reads_the_prompt_its_own_way(fake_manager):
+    pytest.importorskip("torch")
+    Manager, _ = fake_manager
+    manager = Manager(keep_all=True, models=["flux1-schnell", "flux2-klein-4b"])
+    manager.load("flux1-schnell")
+    assert manager.encode("a cat", 256) == {"prompt_embeds": "embeds", "pooled_prompt_embeds": "pooled"}
+    manager.ensure("flux2-klein-4b")
+    assert manager.encode("a cat", 256) == {"prompt_embeds": "embeds"}
 
 
 def test_nothing_is_deleted_while_the_gpu_is_busy(shelf):
@@ -933,3 +1180,208 @@ def test_a_space_never_lets_visitors_manage_models(monkeypatch):
     assert runtime.can_manage_models()
     monkeypatch.setattr(runtime, "ON_SPACE", True)
     assert not runtime.can_manage_models()
+
+
+def typed(name, text):
+    return name, text, []
+
+
+def picked(name, *values):
+    return name, "", list(values)
+
+
+def in_sheet(session, key):
+    """One setting of every image, in the order of the sheet."""
+    return [item["settings"][key] for _, item in sorted(session.batch.placed().items())]
+
+
+@pytest.mark.parametrize(
+    "name, text, values",
+    [
+        (sheets.STEPS, "4, 8,12, 4", (4, 8, 12)),
+        (sheets.STEPS, "10 to 50 by 20, quality", (10, 30, 50, "Quality")),
+        (sheets.SEED, "3 to 1", (3, 2, 1)),
+        ("LoRA 1 weight", "-0.2 to 0.4 by 0.2", (-0.2, 0.0, 0.2, 0.4)),
+        ("LoRA 1 weight", "0.1 to 0.35 by 0.1", (0.1, 0.2, 0.3)),
+        (sheets.GUIDANCE, "2\n3.5", (2.0, 3.5)),
+        (sheets.WORDS, "a cat, a dog", ("a cat", "a dog")),
+        (sheets.WORDS, "a cat\na big, old dog", ("a cat", "a big, old dog")),
+    ],
+)
+def test_axis_values_can_be_typed(name, text, values):
+    assert sheets.read_values(name, text, [], []) == values
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        (sheets.STEPS, ""), (sheets.STEPS, "0"), (sheets.STEPS, "4.5"), (sheets.STEPS, "999"), (sheets.STEPS, "many"),
+        (sheets.SEED, "1 to 4000000000"), (sheets.SEED, "1 to 5 by 0"), (sheets.SEED, "-1"), (sheets.SEED, "nan"),
+        (sheets.GUIDANCE, "1 to 2 by 1.2.3"), (sheets.GUIDANCE, "50"), ("LoRA 1 weight", "3"), ("LoRA 1 weight", "inf"),
+    ],
+)
+def test_bad_axis_values_are_explained(name, text):
+    with pytest.raises(sheets.SheetError):
+        sheets.read_values(name, text, [], [])
+
+
+def test_a_sheet_has_every_combination_in_reading_order():
+    session = create("a cat", model_key="flux1-dev", count=4, axes=[typed("Steps", "4, 8"), typed("Guidance", "2, 3, 4"), typed("Seed", "1, 2")])
+    made = list(zip(in_sheet(session, "seed"), in_sheet(session, "guidance"), in_sheet(session, "steps")))
+    assert made == [(seed, guidance, steps) for seed in (1, 2) for guidance in (2, 3, 4) for steps in (4, 8)]
+    assert session.batch.columns == 2
+    assert session.batch.sheet.captions()[1] == "Steps: 8 · Guidance: 2 · Seed: 1"
+
+
+def test_every_image_of_a_sheet_has_the_same_seed():
+    assert len(set(in_sheet(create("a cat", axes=[typed("Steps", "1 to 6")]), "seed"))) == 1
+
+
+def test_models_are_swapped_once_each_and_keep_their_own_settings():
+    keys = ["flux1-dev", "flux1-krea-dev", "flux1-schnell"]
+    session = create("a cat", model_key="flux1-dev", guidance=3.5, axes=[picked("Model", *keys), typed("Seed", "1, 2"), UNUSED])
+    assert [item["settings"]["model"] for item in session.batch.items] == [key for key in keys for _ in range(2)]  # as made
+    assert in_sheet(session, "model") == keys * 2  # as shown
+    assert in_sheet(session, "steps")[:3] == [28, 28, 4]
+    assert in_sheet(session, "guidance")[:3] == [3.5, 4.5, 0]
+    chosen = create("a cat", model_key="flux1-dev", guidance=2, axes=[picked("Model", *keys)])
+    assert in_sheet(chosen, "guidance") == [2, 2, 0]
+
+
+def test_words_prompts_and_styles_can_be_compared():
+    words = create("a cat on a mat", axes=[typed("Words in the prompt", "cat, dog"), picked("Style", sheets.NO_STYLE, "Anime")], styles=["Cinematic"])
+    assert in_sheet(words, "prompt") == ["a cat on a mat", "a dog on a mat"] * 2
+    assert in_sheet(words, "styles") == [[], [], ["Anime"], ["Anime"]]
+    assert in_sheet(create("one\n\ntwo", axes=[UNUSED, picked("Prompts")]), "prompt") == ["one", "two"]
+
+
+def test_lora_weights_and_files_can_be_compared():
+    files = ["many_000000500.safetensors", "many_000003000.safetensors"]
+    session = create(
+        "a cat", loras=[("me/many", None, 0), ("me/one", None, 0.5)],
+        axes=[typed("LoRA 1 weight", "0, 0.5, 1"), picked("LoRA 1 file", *files)],
+    )
+    used = [[(lora["file"], lora["weight"]) for lora in every] for every in in_sheet(session, "loras")]
+    other = ("One.safetensors", 0.5)
+    assert used == [[other] if not weight else [(file, weight), other] for file in files for weight in (0, 0.5, 1)]
+
+
+def test_files_on_this_computer_can_be_compared(tmp_path, monkeypatch):
+    names = ["mine_1.safetensors", "mine_2.safetensors"]
+    for name in names:
+        REPOS[name] = loras.Found(name, {name: 1})
+    monkeypatch.setattr(loras, "local_files", lambda: dict.fromkeys(names))
+    try:
+        assert app.choose_axis("LoRA 1 file", names[0])[1]["choices"] == names
+        session = create("a cat", loras=[(names[0], None, 1)], axes=[picked("LoRA 1 file", *names)])
+        assert [[lora["source"] for lora in used] for used in in_sheet(session, "loras")] == [[name] for name in names]
+    finally:
+        for name in names:
+            del REPOS[name]
+
+
+@pytest.mark.parametrize(
+    "prompt, axes, message",
+    [
+        ("a cat", [typed("Steps", "4"), typed("Steps", "8")], "two axes"),
+        ("a cat", [typed("Steps", "4, 20")], "too many for FLUX.1 Schnell"),
+        ("a cat", [typed("Guidance", "2, 3")], "has no guidance"),
+        ("a cat", [typed("LoRA 2 weight", "1")], "LoRA 2 is empty"),
+        ("a cat", [typed("Words in the prompt", "dog, cat")], "isn't in your prompt"),
+        ("one\n\ntwo", [typed("Steps", "4")], "uses one prompt"),
+        ("a cat", [picked("Model")], "Choose some values"),
+        ("a cat", [typed("Seed", "1 to 65")], "the most at once is 64"),
+    ],
+)
+def test_sheets_that_cannot_work_are_explained_and_make_nothing(prompt, axes, message):
+    with pytest.warns(UserWarning, match=message):
+        assert create(prompt, axes=axes, loras=[app.EMPTY_SLOT] * 3).batches == []
+
+
+def test_generate_says_how_big_the_sheet_is():
+    label, note = app.count_images("a cat", 4, *typed("Steps", "4, 8"), *UNUSED, *typed("Seed", "1 to 3"))
+    assert label == "Generate 6" and "2 × 3 = 6 images" in note["value"]
+    assert app.count_images("a cat", 1, *typed("Steps", "x"), *UNUSED, *UNUSED)[1]["value"].startswith("⚠ XYZ")
+    assert app.count_images("a cat", 1, *UNUSED, *UNUSED, *UNUSED)[0] == "Generate"
+
+
+def test_a_sheet_downloads_as_one_labelled_picture():
+    session = create("a cat", axes=[typed("Steps", "2, 4"), typed("Seed", "1, 2")])
+    with Image.open(session.batch.picture) as picture:
+        assert picture.width > 2048 and picture.height > 2048
+    with zipfile.ZipFile(session.batch.zip) as file:
+        assert len(file.namelist()) == 5
+    assert create("a cat", count=2).batch.picture is None
+
+
+def test_a_big_sheet_is_made_smaller(tmp_path):
+    path = tmp_path / "one.png"
+    Image.new("RGB", (64, 64), "red").save(path)
+    sheet = sheets.read([typed("Seed", "1 to 8"), typed("Steps", "1 to 8"), UNUSED], ["a cat"])
+    picture = sheets.draw(sheet, (1024, 1024), {0: path, 63: path}, ["a cat"])
+    assert max(picture.size) < 9000 and picture.width * picture.height < 65e6
+
+
+def test_a_stopped_sheet_keeps_its_places(monkeypatch):
+    images = iter([app.generate_placeholder(request())] * 2 + [None])
+    monkeypatch.setattr(app, "make_image", lambda *args: next(images))
+    keys = ["flux1-schnell", "flux1-dev"]
+    session = create("a cat", axes=[picked("Model", *keys), typed("Seed", "1, 2")])
+    assert sorted(session.batch.placed()) == [0, 2]  # the first column
+    assert session.batch.picture and len(app.grid_images(session.batch)) == 4
+    app.open_from_grid(session, SimpleNamespace(index=1))
+    assert session.item is None
+    app.open_from_grid(session, SimpleNamespace(index=2))
+    assert "FLUX.1 Schnell · Seed: 2" in app.describe_view(session.batch, session.shown())
+
+
+def test_stop_fills_evenly_when_steps_differ(monkeypatch):
+    session, filled = Session(), []
+
+    def make_image(request, stop_file, steps_file):
+        for _ in range(request.steps):
+            app.note_step(steps_file)
+        filled.append(float(re.search(r"--made: ([\d.]+)%", app.show_progress(session))[1]))
+        return app.generate_placeholder(request)
+
+    monkeypatch.setattr(app, "make_image", make_image)
+    create("a cat", session, axes=[typed("Steps", "2, 8")])
+    assert filled == [20, 100]
+
+
+def test_reuse_settings_leaves_the_sheet():
+    assert [value for value in app.clear_axes()[::4]] == [""] * 3
+
+
+def test_a_visitors_sheet_is_removed_with_their_images(monkeypatch):
+    session = create("a cat", axes=[typed("Steps", "2, 4")])
+    monkeypatch.setattr(runtime, "ON_SPACE", True)
+    app.forget(session)
+    assert not Path(session.batch.picture).exists()
+
+
+def test_sheet_labels_can_have_accents():
+    font = sheets.load_font(40)
+    missing = bytes(font.getmask("\uffff"))
+    assert not [letter for letter in "é×·…ñ" if bytes(font.getmask(letter)) == missing]
+
+
+def test_a_sheet_loads_each_family_of_models_once():
+    keys = ["flux1-schnell", "flux2-klein-4b", "flux1-dev", "flux3-klein"]
+    session = create("a cat", axes=[picked("Model", *keys)])
+    assert [item["settings"]["model"] for item in session.batch.items] == ["flux1-schnell", "flux1-dev", "flux2-klein-4b", "flux3-klein"]
+    assert in_sheet(session, "model") == keys
+    assert in_sheet(session, "steps") == [4, 4, 28, 16]
+    assert "guidance 3.5 ·" in app.sheet_notes(session.batch)[1]
+
+
+def test_a_lora_is_not_used_across_families():
+    lora = [("me/one", None, 1)]
+    with pytest.warns(UserWarning, match="only fits the kind of model"):
+        assert create("a cat", loras=lora, axes=[picked("Model", "flux1-dev", "flux3-klein")]).batches == []
+    assert len(create("a cat", loras=lora, axes=[picked("Model", "flux1-dev", "flux1-schnell")]).items()) == 2
+
+
+def test_only_models_on_the_page_can_be_compared(monkeypatch):
+    monkeypatch.setattr(app, "OFFERED", ["flux2-klein-4b", "flux3-klein"])
+    assert app.choose_axis("Model")[1]["choices"] == [("FLUX.2 Klein 4B", "flux2-klein-4b"), ("FLUX.3 Klein", "flux3-klein")]

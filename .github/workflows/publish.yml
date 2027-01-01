@@ -1,22 +1,25 @@
 # Whenever master changes: update the Hugging Face Space and the Docker image.
+# Whenever dev changes: update the test Space alone. It has the same name with "-test" at the end.
 name: Publish
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
   workflow_dispatch:
 
 concurrency:
-  group: publish
+  group: publish-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   space:
+    if: github.ref_name == 'master' || github.ref_name == 'dev'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}  # needs write access to the Space
-      SPACE: ${{ vars.HF_SPACE }}  # such as owner/name
+      SPACE: ${{ vars.HF_SPACE && format('{0}{1}', vars.HF_SPACE, github.ref_name == 'dev' && '-test' || '') }}  # such as owner/name
+      TEST_MODELS: flux2-klein-4b,flux3-klein  # what the test Space offers, as not every model fits at once
     steps:
       - uses: actions/checkout@v5
       - name: Upload to the Space
@@ -25,12 +28,16 @@ jobs:
             echo "::notice::Skipped. Set the HF_TOKEN secret and the HF_SPACE variable to update a Space from here."
             exit 0
           fi
+          if [ "$GITHUB_REF_NAME" = dev ]; then
+            pipx run --spec huggingface-hub==2.8.0 hf spaces variables add "$SPACE" -e "FLUXXEN_MODELS=$TEST_MODELS"
+          fi
           mkdir ../space
           git archive HEAD | tar -x -C ../space --exclude='spikes*' --exclude='.github*' --exclude='setup.sh' --exclude='setup.bat' --exclude='scripts'
           pipx run --spec huggingface-hub==2.8.0 hf upload "$SPACE" ../space . --repo-type space \
             --commit-message "Update from GitHub ${GITHUB_SHA::7}"
 
   docker:
+    if: github.ref_name == 'master'
     runs-on: ubuntu-latest
     permissions:
       contents: read

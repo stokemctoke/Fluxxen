@@ -108,7 +108,8 @@ def generate(request, manager, stop_file=None, steps_file=None):
 def generate_placeholder(request):
     """Stand-in image for dry-run mode. The colour follows the seed."""
     image = Image.new("HSV", (request.width, request.height), (request.seed % 256, 110, 90)).convert("RGB")
-    text = f"DRY RUN\n\n{request.final_prompt[:60]}\nseed {request.seed}"
+    text = f"DRY RUN\n\n{request.final_prompt[:60]}\nseed {request.seed} · {request.steps} steps · guidance {request.guidance:g}"
+    text += "".join(f"\n{lora.file} {lora.weight:g}" for lora in request.loras)
     ImageDraw.Draw(image).multiline_text(
         (request.width / 2, request.height / 2), text, fill="#F4F6F8", anchor="mm", align="center", font_size=32
     )
