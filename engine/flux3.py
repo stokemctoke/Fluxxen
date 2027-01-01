@@ -53,7 +53,8 @@ class Flux3KleinPipeline(DiffusionPipeline, Flux3LoraLoaderMixin):
     @torch.no_grad()
     def __call__(self, prompt_embeds, width, height, num_inference_steps, generator, callback_on_step_end=None, **unused):
         """Make one image. `unused` is what other models have and this one ignores, such as guidance."""
-        device, dtype = self._execution_device, self.transformer.dtype
+        # Not the transformer's dtype: the weights of a GGUF file are bytes
+        device, dtype = self._execution_device, prompt_embeds.dtype
         rows, columns = height // PIXELS, width // PIXELS
         shape = (1, self.transformer.config.in_channels, rows, columns)
         latents = randn_tensor(shape, generator=generator, device=device, dtype=torch.float32).to(dtype)

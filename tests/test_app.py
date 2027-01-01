@@ -852,8 +852,9 @@ def test_flux3_makes_the_same_image_as_diffusers(tmp_path):
     """Our pipeline against the modular one it replaces, with tiny random models."""
     pytest.importorskip("torch")
     pytest.importorskip("diffusers")
+    import gguf
     import torch
-    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler, Flux3Transformer2DModel
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler, Flux3Transformer2DModel, GGUFQuantizationConfig
     from diffusers.modular_pipelines.flux3.modular_blocks_flux3_distilled import Flux3DistilledAutoBlocks
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import PreTrainedTokenizerFast, Qwen3VLConfig, Qwen3VLForConditionalGeneration
@@ -888,10 +889,11 @@ def test_flux3_makes_the_same_image_as_diffusers(tmp_path):
     ours.scheduler = FlowMatchEulerDiscreteScheduler(**MODELS["flux3-klein"].scheduler)
     steps = []
     embeds, _ = ours.encode_prompt("a cat", max_sequence_length=4096)
-    image = ours(
+    draw = lambda: ours(
         prompt_embeds=embeds, width=256, height=320, num_inference_steps=4, guidance_scale=1.0, max_sequence_length=4096,
         generator=torch.Generator("cpu").manual_seed(7), callback_on_step_end=lambda pipe, step, time, values: steps.append(step),
     ).images[0]
+    image = draw()
 
     class Processor:  # stands in for the one that also reads images, which needs torchvision
         def __init__(self):
@@ -909,6 +911,23 @@ def test_flux3_makes_the_same_image_as_diffusers(tmp_path):
     assert steps == [0, 1, 2, 3] and image.size == (256, 320)
     assert image.tobytes() == expected.tobytes()
     assert theirs.scheduler.config.shift == ours.scheduler.config.shift
+
+    # The app loads compressed GGUF files, whose weights are bytes. BF16 is a GGUF type that loses nothing, so the
+    # image must not change.
+    writer = gguf.GGUFWriter(tmp_path / "tiny.gguf", "flux")
+    for name, weight in transformer.state_dict().items():
+        writer.add_tensor(name, gguf.quantize(weight.float().numpy(), gguf.GGMLQuantizationType.BF16), raw_dtype=gguf.GGMLQuantizationType.BF16)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    transformer.save_config(tmp_path / "config")
+    ours.register_modules(transformer=Flux3Transformer2DModel.from_single_file(
+        tmp_path / "tiny.gguf", config=str(tmp_path / "config"), dtype=torch.bfloat16,
+        quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+    ))
+    assert ours.transformer.dtype == torch.uint8
+    assert draw().tobytes() == expected.tobytes()
 
 
 def test_models_that_are_not_offered_are_not_listed(models_dir):
