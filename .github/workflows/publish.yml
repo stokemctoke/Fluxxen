@@ -32,7 +32,7 @@ jobs:
             pipx run --spec huggingface-hub==2.8.0 hf spaces variables add "$SPACE" -e "FLUXXEN_MODELS=$TEST_MODELS"
           fi
           mkdir ../space
-          git archive HEAD | tar -x -C ../space --exclude='spikes*' --exclude='.github*' --exclude='setup.sh' --exclude='setup.bat' --exclude='scripts'
+          git archive HEAD | tar -x -C ../space --exclude='.github*' --exclude='setup.sh' --exclude='setup.bat' --exclude='scripts'
           pipx run --spec huggingface-hub==2.8.0 hf upload "$SPACE" ../space . --repo-type space \
             --commit-message "Update from GitHub ${GITHUB_SHA::7}"
 
