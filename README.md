@@ -310,5 +310,3 @@ make, if they filter or review them first. Read it before you put FLUX.3 Klein o
 ## More
 
 - Tests: `python -m pytest tests` (needs `pytest`)
-- ZeroGPU timings and findings: [docs/zerogpu-notes.md](docs/zerogpu-notes.md)
-- The M0 test Space: [spikes/m0-zerogpu](spikes/m0-zerogpu)

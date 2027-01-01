@@ -1,6 +1,6 @@
 # Guidance and Balanced steps come from the diffusers Flux documentation; the model cards are gated.
-# Dev's 50 steps are the full setting measured in M0. The other step counts are our own choices.
-# Timings behind `seconds_per_step`: docs/zerogpu-notes.md
+# Dev's 50 steps are its full setting. The other step counts are our own choices.
+# `seconds_per_step` is based on timings from ZeroGPU, unless a line says it is a guess.
 
 default: flux1-schnell
 
