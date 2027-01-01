@@ -592,7 +592,8 @@ def test_stop_works_while_the_models_load(slow_start, monkeypatch):
 def test_freed_model_memory_goes_back_to_the_system():
     # In a process of its own, because the setting lasts. A freed layer must not make Linux keep the next, smaller one.
     code = """
-import ctypes, sys, launch
+import ctypes, sys
+from scripts import launch
 if sys.argv[1] == "fixed":
     launch.save_memory()
 libc = ctypes.CDLL(None)
