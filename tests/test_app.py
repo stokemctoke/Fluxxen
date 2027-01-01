@@ -1364,3 +1364,24 @@ def test_sheet_labels_can_have_accents():
     font = sheets.load_font(40)
     missing = bytes(font.getmask("\uffff"))
     assert not [letter for letter in "é×·…ñ" if bytes(font.getmask(letter)) == missing]
+
+
+def test_a_sheet_loads_each_family_of_models_once():
+    keys = ["flux1-schnell", "flux2-klein-4b", "flux1-dev", "flux3-klein"]
+    session = create("a cat", axes=[picked("Model", *keys)])
+    assert [item["settings"]["model"] for item in session.batch.items] == ["flux1-schnell", "flux1-dev", "flux2-klein-4b", "flux3-klein"]
+    assert in_sheet(session, "model") == keys
+    assert in_sheet(session, "steps") == [4, 4, 28, 16]
+    assert "guidance 3.5 ·" in app.sheet_notes(session.batch)[1]
+
+
+def test_a_lora_is_not_used_across_families():
+    lora = [("me/one", None, 1)]
+    with pytest.warns(UserWarning, match="only fits the kind of model"):
+        assert create("a cat", loras=lora, axes=[picked("Model", "flux1-dev", "flux3-klein")]).batches == []
+    assert len(create("a cat", loras=lora, axes=[picked("Model", "flux1-dev", "flux1-schnell")]).items()) == 2
+
+
+def test_only_models_on_the_page_can_be_compared(monkeypatch):
+    monkeypatch.setattr(app, "OFFERED", ["flux2-klein-4b", "flux3-klein"])
+    assert app.choose_axis("Model")[1]["choices"] == [("FLUX.2 Klein 4B", "flux2-klein-4b"), ("FLUX.3 Klein", "flux3-klein")]

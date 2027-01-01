@@ -29,7 +29,7 @@ RANGE = re.compile(r"(-?[\d.]+)\s+to\s+(-?[\d.]+)(?:\s+by\s+([\d.]+))?", re.I)
 # What to type, as (example, explanation).
 TYPED = {
     STEPS: ("4, 8, 12 or Speed, Quality", "Numbers, a range such as `10 to 50 by 10`, or the names in Setup."),
-    GUIDANCE: ("2, 3.5, 5 or 2 to 6 by 1", "For Dev and Krea. Schnell has no guidance."),
+    GUIDANCE: ("2, 3.5, 5 or 2 to 6 by 1", "Only FLUX.1 Dev and Krea have guidance."),
     SEED: ("1, 2, 3 or 1 to 4", "Without this axis, every image has the same seed."),
     WORDS: ("cat, dog, fox", "Start with words that are in your prompt. Each of the others takes their place. Use a new line for each if they contain commas."),
     **dict.fromkeys(LORA_WEIGHTS, ("0, 0.5, 1 or 0.4 to 1.2 by 0.2", "Choose the LoRA in the LoRAs panel first. 0 leaves it out.")),
@@ -161,9 +161,9 @@ def label(name, value):
     return f"{name}: {value:g}" if isinstance(value, float) else f"{name}: {value}"
 
 
-def fixed_choices(name):
-    """The picks for an axis that is chosen from a fixed list."""
-    return {MODEL: [(model.name, key) for key, model in MODELS.items()], STYLE: [NO_STYLE, *STYLES]}.get(name, [])
+def fixed_choices(name, models):
+    """The picks for an axis that is chosen from a fixed list. `models` are those on the page."""
+    return {MODEL: [(MODELS[key].name, key) for key in models], STYLE: [NO_STYLE, *STYLES]}.get(name, [])
 
 
 # The picture

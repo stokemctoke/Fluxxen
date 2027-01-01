@@ -266,7 +266,7 @@ comes from the page, and every image has the same seed unless Seed is an axis.
 | Axis | Values |
 |---|---|
 | Steps, Guidance, Seed | Numbers such as `4, 8, 12`, or a range such as `10 to 50 by 10`. Steps also takes `Speed, Balanced, Quality` |
-| Model, Style | Picked from a list. Steps and guidance follow each model, unless you changed the guidance |
+| Model, Style | Picked from a list. Steps and guidance follow each model, unless you changed the guidance. A LoRA only works if all the models are of its kind |
 | Words in the prompt | `cat, dog, fox` makes your prompt as it is, then with `dog` and with `fox` in place of `cat` |
 | Prompts | The prompts in the box, with a blank line between them |
 | LoRA 1, 2 or 3 weight | Numbers or a range, such as `0.4 to 1.2 by 0.2`. 0 leaves the LoRA out |

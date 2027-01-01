@@ -317,7 +317,7 @@ def choose_axis(name, *sources):
 
 def axis_choices(name, sources):
     if name not in sheets.LORA_FILES:
-        return sheets.fixed_choices(name)
+        return sheets.fixed_choices(name, OFFERED)
     try:
         source, _ = loras.parse_source(sources[sheets.LORA_FILES.index(name)])
         return sorted(loras.find(source).files) if "/" in source else list(loras.local_files())
@@ -348,7 +348,7 @@ def sheet_request(first, cell, setup_model, quality, custom_steps, guidance):
     if steps > model.max_steps:
         raise sheets.SheetError(f"{steps} steps is too many for {model.name}. The most is {model.max_steps}.")
     if sheets.GUIDANCE in cell and not model.guidance_range:
-        raise sheets.SheetError(f"{model.name} has no guidance, so it can't be in a guidance sheet. Use Dev or Krea.")
+        raise sheets.SheetError(f"{model.name} has no guidance, so it can't be in a guidance sheet. Use FLUX.1 Dev or Krea.")
     style = cell.get(sheets.STYLE)
     return replace(
         first,
@@ -392,6 +392,8 @@ def quickest_order(requests, slots):
     """Positions sorted so that models, then LoRAs, then prompts, change as little as possible. Each change takes time."""
     models = list(dict.fromkeys(request.model for request in requests))
     models.sort(key=lambda key: not (manager and manager.is_loaded(key)))  # the one in use first
+    families = list(dict.fromkeys(MODELS[key].family for key in models))  # each has its own text encoders to load
+    models.sort(key=lambda key: families.index(MODELS[key].family))
     files = [tuple(slot[:2] for slot in used) for used in slots]
     texts = [(request.final_prompt, tuple(used)) for request, used in zip(requests, slots)]  # see PipelineManager.encode
     first_files, first_texts = list(dict.fromkeys(files)), list(dict.fromkeys(texts))
@@ -440,6 +442,8 @@ def create(
             cells = sheet.cells()
             requests = swap_words([sheet_request(first, cell, model, quality, custom_steps, guidance) for cell in cells], sheet)
             slots = [sheet_slots(lora_values, cell) for cell in cells]
+            if len({MODELS[request.model].family for request, used in zip(requests, slots) if used}) > 1:
+                raise sheets.SheetError("A LoRA only fits the kind of model it was made for. Remove it, or compare models of one kind.")
             order = quickest_order(requests, slots)
         else:
             requests = [request for prompt in prompts for request in replace(first, prompt=prompt).each()]
@@ -531,16 +535,16 @@ def sheet_notes(batch):
     """What a sheet's labels leave out: the prompt, and the settings that its axes don't change."""
     names, every = [name for name, _ in batch.sheet.axes], [item["settings"] for item in batch.items]
 
-    def values(key, axis=None):
+    def values(key, axis=None, among=every):
         """The values in use, as text. More than one if they follow the model."""
-        found = dict.fromkeys(f"{one[key]:g}" if isinstance(one[key], float) else str(one[key]) for one in every)
+        found = dict.fromkeys(f"{one[key]:g}" if isinstance(one[key], float) else str(one[key]) for one in among)
         return "" if axis in names else "/".join(found)
 
     first = every[0]
     parts = ["" if sheets.MODEL in names else f"{MODELS[first['model']].name} {first['copy']}", f"{first['width']} × {first['height']}"]
     parts += [f"{text} steps" for text in [values("steps", sheets.STEPS)] if text]
-    if any(MODELS[one["model"]].guidance_range for one in every):
-        parts += [f"guidance {text}" for text in [values("guidance", sheets.GUIDANCE)] if text]
+    guided = [one for one in every if MODELS[one["model"]].guidance_range]  # the others ignore it
+    parts += [f"guidance {text}" for text in [values("guidance", sheets.GUIDANCE, guided)] if text]
     parts += [f"seed {text}" for text in [values("seed", sheets.SEED)] if text]
     parts += [] if sheets.STYLE in names else first["styles"]
     weights = {}
