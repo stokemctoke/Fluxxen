@@ -122,6 +122,10 @@ def find(source):
     )
 
 
+def clamp(weight):
+    return max(-MAX_WEIGHT, min(MAX_WEIGHT, float(weight)))
+
+
 def choose(source, file, weight, download=True, owner=None):
     """The chosen LoRA, downloaded if needed. Only the job `owner` sees the progress."""
     source, named = parse_source(source)
@@ -146,8 +150,7 @@ def choose(source, file, weight, download=True, owner=None):
             raise LoraError(f"{source} needs you to accept its terms on Hugging Face, and an HF_TOKEN.") from None
         except Exception as error:
             raise LoraError(f"Could not download {source} ({type(error).__name__}). Try again.") from error
-    weight = max(-MAX_WEIGHT, min(MAX_WEIGHT, float(weight)))
-    return Lora(source, file, found.revision, weight, path)
+    return Lora(source, file, found.revision, clamp(weight), path)
 
 
 def check_fits(lora, transformer):

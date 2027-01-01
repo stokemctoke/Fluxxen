@@ -67,7 +67,7 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
     for Dev and Krea. Custom goes up to 12 for Schnell and 60 for the others.
   - **Images:** 1 to 4 for each prompt. A batch fills a grid one image at a time, each with its own seed. Click one to open it.
   - **Seed and guidance:** fix the seed to repeat an image. Guidance is only for Dev and Krea.
-- **Styles**, **LoRAs** and **Models** open in a panel beside the image, or below it on a phone. The styles and LoRAs in
+- **Styles**, **LoRAs**, **Models** and **XYZ** open in a panel beside the image, or below it on a phone. The styles and LoRAs in
   use are listed under the prompt. Click one to remove it.
 - **Styles** adds a look to your prompt, such as Cinematic or Watercolour. Choose several to combine them, and see
   the final prompt before you generate. To add your own, edit [config/styles.json](config/styles.json).
@@ -75,6 +75,7 @@ A Fooocus inspired clean and minimalist UI for the Flux series of models.
   another slot, and **Remove** empties one. With your Hugging Face token, **your own LoRAs are found and listed for you**.
 - **Models** lists each model with its size and whether it is downloaded, and shows the free disk space. **Download**
   gets one ahead of time, and **Delete** frees the space. See [Where models are kept](#where-models-are-kept).
+- **XYZ** compares settings in one labelled sheet (see [XYZ sheets](#xyz-sheets)).
 - **Use seed** copies an image's seed. **Reuse settings** brings back everything used to make it.
 - **History** puts a coloured border round images made together. The colours are `BATCH_COLOURS` in
   [ui/theme.py](ui/theme.py).
@@ -249,6 +250,27 @@ one and lets you choose another. LoRAs that don't fit the model are refused.
   Space ignores the token for this reason, but `--share` and `--listen` do not.
 - **Files on your computer:** put `.safetensors` files in `models/Lora`, then restart. A `loras` folder from an older
   version still works.
+
+## XYZ sheets
+
+A sheet makes an image for every combination of up to three settings: X goes across, Y goes down, and Z repeats the whole
+block. Open **XYZ**, choose a setting for one axis or more, give its values, and press **Generate**. Everything else
+comes from the page, and every image has the same seed unless Seed is an axis.
+
+| Axis | Values |
+|---|---|
+| Steps, Guidance, Seed | Numbers such as `4, 8, 12`, or a range such as `10 to 50 by 10`. Steps also takes `Speed, Balanced, Quality` |
+| Model, Style | Picked from a list. Steps and guidance follow each model, unless you changed the guidance |
+| Words in the prompt | `cat, dog, fox` makes your prompt as it is, then with `dog` and with `fox` in place of `cat` |
+| Prompts | The prompts in the box, with a blank line between them |
+| LoRA 1, 2 or 3 weight | Numbers or a range, such as `0.4 to 1.2 by 0.2`. 0 leaves the LoRA out |
+| LoRA 1, 2 or 3 file | The files in its repo, such as the steps of a training run, or your own in `models/Lora` |
+
+- The most is 64 images, or 4 on a Hugging Face Space. Both limits are in [config/presets.yaml](config/presets.yaml).
+- Images are made in the order that changes models and LoRAs least, so the sheet may not fill from left to right.
+- **Download sheet** gives you one picture with labels, which is also saved in `outputs/`. Large sheets are made smaller to
+  fit. **Download batch** has every image at full size.
+- **Stop** keeps what is finished, and the sheet shows the gaps.
 
 ## Hugging Face Space
 

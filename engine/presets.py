@@ -12,6 +12,7 @@ QUALITIES = _config["qualities"]
 DEFAULT_QUALITY = _config["default_quality"]
 MAX_IMAGES = _config["max_images"]
 MAX_TOTAL, MAX_TOTAL_ON_SPACE = _config["max_total"], _config["max_total_on_space"]
+MAX_SHEET = _config["max_sheet"]
 
 MULTIPLE = 16
 MIN_SIDE = 256

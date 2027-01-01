@@ -14,3 +14,6 @@ max_images: 4  # for each prompt
 # The most images one click can make, over all its prompts. Visitors to a Space have little GPU time.
 max_total: 16
 max_total_on_space: 4
+
+# The most images in one XYZ sheet. On a Space, max_total_on_space counts for sheets too.
+max_sheet: 64

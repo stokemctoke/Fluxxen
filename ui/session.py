@@ -14,10 +14,13 @@ class Batch:
     count: int
     size: tuple
     model_name: str
-    steps: int = 0  # for each image
+    steps: tuple = ()  # for each image, in the order they are made
+    sheet: object = None  # the engine's Sheet, if it is one
+    order: tuple = ()  # where each image goes in a sheet, in the order they are made
     items: list = field(default_factory=list)
     running: bool = True
     zip: str | None = None  # all its images in one file, once made
+    picture: str | None = None  # the labelled sheet, once made
 
     @property
     def waiting(self):
@@ -26,11 +29,22 @@ class Batch:
 
     @property
     def slots(self):
-        return len(self.items) + self.waiting
+        # A stopped sheet keeps its empty places, or the images would move under the wrong labels.
+        return self.count if self.sheet else len(self.items) + self.waiting
+
+    def place(self, number):
+        """Where the image made at this point goes in the grid."""
+        return self.order[number] if self.order else number
+
+    def placed(self):
+        """The finished images, as {place: item}."""
+        return {self.place(number): item for number, item in enumerate(self.items)}
 
     @property
     def columns(self):
         """How wide a grid shows the batch best."""
+        if self.sheet:
+            return self.sheet.shape[0]
         return next((columns for columns in (1, 2, 3) if self.slots <= columns**2), 4)
 
 
@@ -46,9 +60,10 @@ class Session:
         """Every image in history order: newest batch first, then in order within it."""
         return [item for batch in self.batches for item in batch.items]
 
-    def start(self, count, size, model_name, steps=0):
+    def start(self, size, model_name, steps, sheet=None, order=()):
+        """A new batch, with one image for each number of `steps`."""
         colour = self.batches[0].colour + 1 if self.batches else 0
-        self.batch = Batch(self.job, colour, count, size, model_name, steps)
+        self.batch = Batch(self.job, colour, len(steps), size, model_name, tuple(steps), sheet, tuple(order))
         self.item = None
         self.batches.insert(0, self.batch)
         return self.batch

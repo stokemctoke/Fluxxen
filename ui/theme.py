@@ -148,6 +148,10 @@ css = f"""
 #batch .thumbnail-item img {{ width: auto; height: auto; max-width: 100%; object-fit: contain;
   max-height: calc(var(--tallest) / var(--rows, 1)); border: {BATCH_BORDER} solid var(--batch, transparent);
   border-radius: 4px; }}
+/* A sheet's labels go under its images, where they hide nothing. */
+#batch .thumbnail-item:has(.caption-label) {{ flex-direction: column; gap: 4px; }}
+#batch .caption-label {{ position: static; max-width: 100%; padding: 0; border: 0; background: none; box-shadow: none; color: {MUTED};
+  font-size: .8rem; line-height: 1.3; text-align: center; white-space: normal; overflow-wrap: anywhere; }}
 #history .grid-wrap {{ height: auto; min-height: 0; max-height: none; }}
 #history .thumbnail-item {{ border: {THUMBNAIL_BORDER} solid transparent; box-shadow: none; }}
 @keyframes fluxxen-wait {{ 50% {{ opacity: .45; }} }}
@@ -158,13 +162,13 @@ css = f"""
 #setup input[type=radio]:checked {{ background-color: {ACCENT_2} !important; border-color: {ACCENT_2} !important; }}
 #setup input[type=number], #final-prompt textarea {{ background: {BACKGROUND}; }}
 #setup-note p {{ font-family: 'JetBrains Mono', monospace; font-size: .85rem; color: {WARNING}; }}
-#loras-note p, .lora-hint p {{ font-size: .85rem; color: {MUTED}; }}
+#loras-note p, .lora-hint p, #xyz-note p, .axis-hint p {{ font-size: .85rem; color: {MUTED}; }}
 .lora-hint:not(:has(p)) {{ display: none; }}
-#loras-panel .wrap:has(> .wrap-inner), #loras-panel input[type=number] {{ background: {BACKGROUND}; }}
-.lora {{ gap: 8px; padding-bottom: 12px; border-bottom: 1px solid #4A4A4A; }}
-.lora .block {{ padding-left: 0; padding-right: 0; }}
+#loras-panel .wrap:has(> .wrap-inner), #xyz-panel .wrap:has(> .wrap-inner), #xyz-panel textarea, #loras-panel input[type=number] {{ background: {BACKGROUND}; }}
+.lora, .axis {{ gap: 8px; padding-bottom: 12px; border-bottom: 1px solid #4A4A4A; }}
+.lora .block, .axis .block {{ padding-left: 0; padding-right: 0; }}
 .lora .remove {{ align-self: flex-start; width: auto; border: 1px solid #4A4A4A; background: {BACKGROUND}; }}
-#lora-buttons button {{ border: 1px solid #4A4A4A; background: {BACKGROUND}; }}
+#lora-buttons button, #clear-axes {{ border: 1px solid #4A4A4A; background: {BACKGROUND}; }}
 #info {{ align-self: center; }}
 #info p {{ font-family: 'JetBrains Mono', monospace; font-size: .85rem; color: {MUTED}; }}
 #actions {{ gap: 8px; flex-wrap: wrap; }}
@@ -196,17 +200,33 @@ def batch_css(session):
         colour = BATCH_COLOURS[session.batch.colour % len(BATCH_COLOURS)]
         rules.append(f"#stage {{ --batch: {colour}; --rows: {ceil(session.batch.slots / session.batch.columns) or 1}; }}")
         waiting = f"#batch .gallery-item:nth-child(n+{len(session.batch.items) + 1})"
+        if session.batch.sheet:
+            placed = session.batch.placed()
+            empty = ", ".join(f":nth-child({place + 1})" for place in range(session.batch.count) if place not in placed)
+            waiting = f"#batch .gallery-item:is({empty or ':not(*)'})"
+            rules.append(sheet_css(session.batch.sheet))
         rules.append(f"{waiting} {{ pointer-events: none; }}")
         # An empty slot fills like Stop does, in a softer shade with a bright edge. --slot is how much is done.
         soft = f"color-mix(in srgb, {colour} 35%, {WAITING})"
+        pulse = "animation: fluxxen-wait 1.8s ease-in-out infinite; " if session.batch.running else ""
         rules.append(
-            f"{waiting} img {{ animation: fluxxen-wait 1.8s ease-in-out infinite; background: {WAITING} "
+            f"{waiting} img {{ {pulse}background: {WAITING} "
             f"linear-gradient(90deg, {soft} calc(100% - 4px), {colour} calc(100% - 4px)) 0 0 / var(--slot, 0%) 100% no-repeat; "
             "transition: background-size .3s ease-out; }"
         )
     if running := session.running():
         rules.append(f"#stop {{ --job: {BATCH_COLOURS[running.colour % len(BATCH_COLOURS)]}; }}")
     return f"<style>{' '.join(rules)}</style>"
+
+
+def sheet_css(sheet):
+    """A sheet's images keep a readable size, so a big one scrolls. Its blocks stand apart."""
+    columns, rows, blocks = sheet.shape
+    rules = [f"#stage {{ --rows: {min(rows * blocks, 2)}; }} #batch .grid-wrap {{ overflow-x: auto; }} #batch .grid-container {{ min-width: {columns * 120}px; grid-template-rows: none; grid-auto-rows: auto; align-content: start; }}"]
+    for block in range(1, blocks):
+        start = block * columns * rows
+        rules.append(f"#batch .gallery-item:nth-child(n+{start + 1}):nth-child(-n+{start + columns}) {{ margin-top: 20px; }}")
+    return " ".join(rules)
 
 
 def lora_css(shown, most):
@@ -252,9 +272,11 @@ head = f"""
 :root[data-panel] .gradio-container {{ max-width: 1440px !important; }}
 .side-panel {{ display: none !important; }}
 :root[data-panel] #side {{ display: flex !important; }}
-:root[data-panel=styles] #styles-panel, :root[data-panel=loras] #loras-panel, :root[data-panel=models] #models-panel {{
+:root[data-panel=styles] #styles-panel, :root[data-panel=loras] #loras-panel, :root[data-panel=models] #models-panel,
+:root[data-panel=xyz] #xyz-panel {{
   display: flex !important; }}
-:root[data-panel=styles] #open-styles, :root[data-panel=loras] #open-loras, :root[data-panel=models] #open-models {{
+:root[data-panel=styles] #open-styles, :root[data-panel=loras] #open-loras, :root[data-panel=models] #open-models,
+:root[data-panel=xyz] #open-xyz {{
   border-color: {ACCENT_2} !important; color: {ACCENT_2} !important; }}
 </style>
 """ + """

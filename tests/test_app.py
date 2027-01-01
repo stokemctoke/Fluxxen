@@ -18,7 +18,7 @@ from PIL import Image
 import app
 import runtime
 from scripts import install_packages, launch
-from engine import downloads, library, loras, prompt_helper
+from engine import downloads, library, loras, prompt_helper, sheets
 from engine.generate import MAX_SEED, GenerationRequest, estimate_seconds
 from engine.metadata import read_png
 from engine.models import CONFIG, DEFAULT_MODEL, MODELS, SHARED, ZEROGPU_PLAN, MemoryPlan
@@ -58,6 +58,9 @@ def request(**changes):
     return GenerationRequest(**values | changes)
 
 
+UNUSED = ("", "", [])  # an axis as it is on the page: its name, typed values and picked values
+
+
 def create(prompt, session=None, **changes):
     """Run a job the way the page does, and return the session."""
     session = session or Session()
@@ -66,8 +69,9 @@ def create(prompt, session=None, **changes):
         model_key=DEFAULT_MODEL, aspect=DEFAULT_ASPECT, width=None, height=None, count=1, quality=DEFAULT_QUALITY,
         custom_steps=None, styles=[], random_seed=True, seed=None, guidance=None, loras=[],
     )
+    axes = [value for axis in [*changes.pop("axes", ()), UNUSED, UNUSED, UNUSED][:3] for value in axis]
     *values, slots = (values | changes).values()
-    for _ in app.create(session, prompt, *values, *[value for slot in slots for value in slot]):
+    for _ in app.create(session, prompt, *values, *[value for slot in slots for value in slot], axes=axes):
         pass
     app.finish(session)
     return session
@@ -734,7 +738,7 @@ def test_too_many_images_are_refused(monkeypatch):
 
 @pytest.mark.parametrize("count, columns", [(1, 1), (2, 2), (4, 2), (5, 3), (9, 3), (10, 4), (16, 4)])
 def test_the_grid_suits_the_batch(count, columns):
-    assert Session().start(count, (64, 64), "").columns == columns
+    assert Session().start((64, 64), "", [4] * count).columns == columns
 
 
 def test_every_prompt_gets_the_wand_and_trigger_words(monkeypatch):
@@ -933,3 +937,187 @@ def test_a_space_never_lets_visitors_manage_models(monkeypatch):
     assert runtime.can_manage_models()
     monkeypatch.setattr(runtime, "ON_SPACE", True)
     assert not runtime.can_manage_models()
+
+
+def typed(name, text):
+    return name, text, []
+
+
+def picked(name, *values):
+    return name, "", list(values)
+
+
+def in_sheet(session, key):
+    """One setting of every image, in the order of the sheet."""
+    return [item["settings"][key] for _, item in sorted(session.batch.placed().items())]
+
+
+@pytest.mark.parametrize(
+    "name, text, values",
+    [
+        (sheets.STEPS, "4, 8,12, 4", (4, 8, 12)),
+        (sheets.STEPS, "10 to 50 by 20, quality", (10, 30, 50, "Quality")),
+        (sheets.SEED, "3 to 1", (3, 2, 1)),
+        ("LoRA 1 weight", "-0.2 to 0.4 by 0.2", (-0.2, 0.0, 0.2, 0.4)),
+        ("LoRA 1 weight", "0.1 to 0.35 by 0.1", (0.1, 0.2, 0.3)),
+        (sheets.GUIDANCE, "2\n3.5", (2.0, 3.5)),
+        (sheets.WORDS, "a cat, a dog", ("a cat", "a dog")),
+        (sheets.WORDS, "a cat\na big, old dog", ("a cat", "a big, old dog")),
+    ],
+)
+def test_axis_values_can_be_typed(name, text, values):
+    assert sheets.read_values(name, text, [], []) == values
+
+
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        (sheets.STEPS, ""), (sheets.STEPS, "0"), (sheets.STEPS, "4.5"), (sheets.STEPS, "999"), (sheets.STEPS, "many"),
+        (sheets.SEED, "1 to 4000000000"), (sheets.SEED, "1 to 5 by 0"), (sheets.SEED, "-1"), (sheets.SEED, "nan"),
+        (sheets.GUIDANCE, "1 to 2 by 1.2.3"), (sheets.GUIDANCE, "50"), ("LoRA 1 weight", "3"), ("LoRA 1 weight", "inf"),
+    ],
+)
+def test_bad_axis_values_are_explained(name, text):
+    with pytest.raises(sheets.SheetError):
+        sheets.read_values(name, text, [], [])
+
+
+def test_a_sheet_has_every_combination_in_reading_order():
+    session = create("a cat", model_key="flux1-dev", count=4, axes=[typed("Steps", "4, 8"), typed("Guidance", "2, 3, 4"), typed("Seed", "1, 2")])
+    made = list(zip(in_sheet(session, "seed"), in_sheet(session, "guidance"), in_sheet(session, "steps")))
+    assert made == [(seed, guidance, steps) for seed in (1, 2) for guidance in (2, 3, 4) for steps in (4, 8)]
+    assert session.batch.columns == 2
+    assert session.batch.sheet.captions()[1] == "Steps: 8 · Guidance: 2 · Seed: 1"
+
+
+def test_every_image_of_a_sheet_has_the_same_seed():
+    assert len(set(in_sheet(create("a cat", axes=[typed("Steps", "1 to 6")]), "seed"))) == 1
+
+
+def test_models_are_swapped_once_each_and_keep_their_own_settings():
+    keys = ["flux1-dev", "flux1-krea-dev", "flux1-schnell"]
+    session = create("a cat", model_key="flux1-dev", guidance=3.5, axes=[picked("Model", *keys), typed("Seed", "1, 2"), UNUSED])
+    assert [item["settings"]["model"] for item in session.batch.items] == [key for key in keys for _ in range(2)]  # as made
+    assert in_sheet(session, "model") == keys * 2  # as shown
+    assert in_sheet(session, "steps")[:3] == [28, 28, 4]
+    assert in_sheet(session, "guidance")[:3] == [3.5, 4.5, 0]
+    chosen = create("a cat", model_key="flux1-dev", guidance=2, axes=[picked("Model", *keys)])
+    assert in_sheet(chosen, "guidance") == [2, 2, 0]
+
+
+def test_words_prompts_and_styles_can_be_compared():
+    words = create("a cat on a mat", axes=[typed("Words in the prompt", "cat, dog"), picked("Style", sheets.NO_STYLE, "Anime")], styles=["Cinematic"])
+    assert in_sheet(words, "prompt") == ["a cat on a mat", "a dog on a mat"] * 2
+    assert in_sheet(words, "styles") == [[], [], ["Anime"], ["Anime"]]
+    assert in_sheet(create("one\n\ntwo", axes=[UNUSED, picked("Prompts")]), "prompt") == ["one", "two"]
+
+
+def test_lora_weights_and_files_can_be_compared():
+    files = ["many_000000500.safetensors", "many_000003000.safetensors"]
+    session = create(
+        "a cat", loras=[("me/many", None, 0), ("me/one", None, 0.5)],
+        axes=[typed("LoRA 1 weight", "0, 0.5, 1"), picked("LoRA 1 file", *files)],
+    )
+    used = [[(lora["file"], lora["weight"]) for lora in every] for every in in_sheet(session, "loras")]
+    other = ("One.safetensors", 0.5)
+    assert used == [[other] if not weight else [(file, weight), other] for file in files for weight in (0, 0.5, 1)]
+
+
+def test_files_on_this_computer_can_be_compared(tmp_path, monkeypatch):
+    names = ["mine_1.safetensors", "mine_2.safetensors"]
+    for name in names:
+        REPOS[name] = loras.Found(name, {name: 1})
+    monkeypatch.setattr(loras, "local_files", lambda: dict.fromkeys(names))
+    try:
+        assert app.choose_axis("LoRA 1 file", names[0])[1]["choices"] == names
+        session = create("a cat", loras=[(names[0], None, 1)], axes=[picked("LoRA 1 file", *names)])
+        assert [[lora["source"] for lora in used] for used in in_sheet(session, "loras")] == [[name] for name in names]
+    finally:
+        for name in names:
+            del REPOS[name]
+
+
+@pytest.mark.parametrize(
+    "prompt, axes, message",
+    [
+        ("a cat", [typed("Steps", "4"), typed("Steps", "8")], "two axes"),
+        ("a cat", [typed("Steps", "4, 20")], "too many for FLUX.1 Schnell"),
+        ("a cat", [typed("Guidance", "2, 3")], "has no guidance"),
+        ("a cat", [typed("LoRA 2 weight", "1")], "LoRA 2 is empty"),
+        ("a cat", [typed("Words in the prompt", "dog, cat")], "isn't in your prompt"),
+        ("one\n\ntwo", [typed("Steps", "4")], "uses one prompt"),
+        ("a cat", [picked("Model")], "Choose some values"),
+        ("a cat", [typed("Seed", "1 to 65")], "the most at once is 64"),
+    ],
+)
+def test_sheets_that_cannot_work_are_explained_and_make_nothing(prompt, axes, message):
+    with pytest.warns(UserWarning, match=message):
+        assert create(prompt, axes=axes, loras=[app.EMPTY_SLOT] * 3).batches == []
+
+
+def test_generate_says_how_big_the_sheet_is():
+    label, note = app.count_images("a cat", 4, *typed("Steps", "4, 8"), *UNUSED, *typed("Seed", "1 to 3"))
+    assert label == "Generate 6" and "2 × 3 = 6 images" in note["value"]
+    assert app.count_images("a cat", 1, *typed("Steps", "x"), *UNUSED, *UNUSED)[1]["value"].startswith("⚠ XYZ")
+    assert app.count_images("a cat", 1, *UNUSED, *UNUSED, *UNUSED)[0] == "Generate"
+
+
+def test_a_sheet_downloads_as_one_labelled_picture():
+    session = create("a cat", axes=[typed("Steps", "2, 4"), typed("Seed", "1, 2")])
+    with Image.open(session.batch.picture) as picture:
+        assert picture.width > 2048 and picture.height > 2048
+    with zipfile.ZipFile(session.batch.zip) as file:
+        assert len(file.namelist()) == 5
+    assert create("a cat", count=2).batch.picture is None
+
+
+def test_a_big_sheet_is_made_smaller(tmp_path):
+    path = tmp_path / "one.png"
+    Image.new("RGB", (64, 64), "red").save(path)
+    sheet = sheets.read([typed("Seed", "1 to 8"), typed("Steps", "1 to 8"), UNUSED], ["a cat"])
+    picture = sheets.draw(sheet, (1024, 1024), {0: path, 63: path}, ["a cat"])
+    assert max(picture.size) < 9000 and picture.width * picture.height < 65e6
+
+
+def test_a_stopped_sheet_keeps_its_places(monkeypatch):
+    images = iter([app.generate_placeholder(request())] * 2 + [None])
+    monkeypatch.setattr(app, "make_image", lambda *args: next(images))
+    keys = ["flux1-schnell", "flux1-dev"]
+    session = create("a cat", axes=[picked("Model", *keys), typed("Seed", "1, 2")])
+    assert sorted(session.batch.placed()) == [0, 2]  # the first column
+    assert session.batch.picture and len(app.grid_images(session.batch)) == 4
+    app.open_from_grid(session, SimpleNamespace(index=1))
+    assert session.item is None
+    app.open_from_grid(session, SimpleNamespace(index=2))
+    assert "FLUX.1 Schnell · Seed: 2" in app.describe_view(session.batch, session.shown())
+
+
+def test_stop_fills_evenly_when_steps_differ(monkeypatch):
+    session, filled = Session(), []
+
+    def make_image(request, stop_file, steps_file):
+        for _ in range(request.steps):
+            app.note_step(steps_file)
+        filled.append(float(re.search(r"--made: ([\d.]+)%", app.show_progress(session))[1]))
+        return app.generate_placeholder(request)
+
+    monkeypatch.setattr(app, "make_image", make_image)
+    create("a cat", session, axes=[typed("Steps", "2, 8")])
+    assert filled == [20, 100]
+
+
+def test_reuse_settings_leaves_the_sheet():
+    assert [value for value in app.clear_axes()[::4]] == [""] * 3
+
+
+def test_a_visitors_sheet_is_removed_with_their_images(monkeypatch):
+    session = create("a cat", axes=[typed("Steps", "2, 4")])
+    monkeypatch.setattr(runtime, "ON_SPACE", True)
+    app.forget(session)
+    assert not Path(session.batch.picture).exists()
+
+
+def test_sheet_labels_can_have_accents():
+    font = sheets.load_font(40)
+    missing = bytes(font.getmask("\uffff"))
+    assert not [letter for letter in "é×·…ñ" if bytes(font.getmask(letter)) == missing]
