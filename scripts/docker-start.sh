@@ -11,4 +11,4 @@ if [ -z "$FLUXXEN_PASSWORD" ]; then
   export FLUXXEN_PASSWORD
   echo "Sign in with user name: fluxxen   password: $FLUXXEN_PASSWORD"
 fi
-exec python launch.py --listen --models-dir /workspace/models "$@"
+exec python scripts/launch.py --listen --models-dir /workspace/models "$@"

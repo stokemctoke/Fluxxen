@@ -50,7 +50,7 @@ def memory_plan():
             )
         raise SystemExit(
             "Fluxxen needs an NVIDIA GPU, and PyTorch can't find one.\n"
-            "To try the interface without a GPU, run: python launch.py --dry-run"
+            "To try the interface without a GPU, run: ./setup.sh start --dry-run (setup.bat start --dry-run on Windows)"
         )
     total_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
     plan = plan_for(total_gb)
@@ -79,7 +79,7 @@ def is_public_space():
 
 
 def can_manage_models():
-    """Whether the page may download and delete models. Never where strangers can reach it: see launch.py."""
+    """Whether the page may download and delete models. Never where strangers can reach it: see scripts/launch.py."""
     allowed = os.getenv("FLUXXEN_MANAGE_MODELS", "0" if DRY_RUN else "1") == "1"
     return allowed and not ON_SPACE
 

@@ -7,7 +7,9 @@ import socket
 import sys
 from pathlib import Path
 
-TOKEN_FILE = Path(__file__).parent / "hf_token.txt"
+ROOT = Path(__file__).resolve().parent.parent  # the repo; this file lives in scripts/
+sys.path.insert(0, str(ROOT))
+TOKEN_FILE = ROOT / "hf_token.txt"
 
 
 def save_memory():
@@ -103,7 +105,10 @@ def main():
         **LAUNCH,
     )
     if args.listen and (address := vast_address(args.port)):
-        print(f"\n* Open Fluxxen in your browser: {address}\n  Use http, not https.\n", flush=True)
+        print(f"\n* Open Fluxxen in your browser: {address}\n  Use http, not https.", flush=True)
+        if args.password:
+            print(f"  User name: fluxxen   Password: {args.password}", flush=True)
+        print(flush=True)
     demo.block_thread()
 
 

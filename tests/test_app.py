@@ -16,9 +16,8 @@ import pytest
 from PIL import Image
 
 import app
-import launch
 import runtime
-from scripts import install_packages
+from scripts import install_packages, launch
 from engine import downloads, library, loras, prompt_helper
 from engine.generate import MAX_SEED, GenerationRequest, estimate_seconds
 from engine.metadata import read_png

@@ -6,6 +6,11 @@ SPEC.md
 __pycache__/
 .pytest_cache/
 .venv/
+venv/
+
+# LOGS AND THE MADE-UP PASSWORD
+/logs/
+/password.txt
 
 # GENERATED IMAGES
 /outputs/

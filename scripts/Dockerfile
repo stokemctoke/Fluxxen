@@ -1,4 +1,5 @@
 # Fluxxen for rented or remote NVIDIA GPUs. PyTorch brings its own CUDA, so the base image needs none.
+# Build from the repo's root: docker build -f scripts/Dockerfile .  (uses scripts/Dockerfile.dockerignore)
 FROM python:3.12-slim-bookworm
 
 # CUDA 12.9 runs on drivers from version 570, which covers most rented machines and the RTX 50 series.

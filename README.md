@@ -96,8 +96,9 @@ don't need a Hugging Face account unless you want your own LoRAs listed.
 
 1. Update your NVIDIA driver from [nvidia.com/drivers](https://www.nvidia.com/drivers). Fluxxen needs version 580 or newer.
 2. On this page, choose **Code > Download ZIP**. Right-click the ZIP, choose **Extract All**, and open the new folder.
-3. Double-click **install.bat**. If Windows says it protected your PC, choose **More info > Run anyway**.
-4. When it says Fluxxen is installed, double-click **run.bat**. Your browser opens by itself.
+3. Double-click **setup.bat**. If Windows says it protected your PC, choose **More info > Run anyway**. The first time,
+   it installs everything, then starts Fluxxen. Your browser opens by itself.
+4. After that, double-click **setup.bat** whenever you want to start it.
 
 To stop Fluxxen, close its black window.
 
@@ -108,17 +109,22 @@ You need NVIDIA driver 570 or newer.
 ```
 git clone https://github.com/stokemctoke/Fluxxen
 cd Fluxxen
-./install.sh
-./run.sh
+./setup.sh
 ```
 
 ### After that
 
 - **Your images** are saved in `outputs/`, in a folder for each day.
-- **To update,** run `git pull` and then the installer again. If you used the ZIP, extract the new one into a new
-  folder, move your `outputs`, `models` and `hf_token.txt` across, and run the installer. Models aren't downloaded again.
+- **To update,** run `./setup.sh update` (or `setup.bat update`, with git). If you used the ZIP, extract the new one
+  into a new folder, move your `outputs`, `models` and `hf_token.txt` across, and double-click `setup.bat`. Models
+  aren't downloaded again.
+- **Updating from a version with install and run scripts:** the packages now live in `venv` instead of `.venv`. The
+  first run sets up `venv` (quickly, from the downloads it already has), after which you can delete `.venv`.
+- **Other modes:** `setup.sh install` repairs the packages, `setup.sh help` lists the options, and on a rented
+  machine `setup.sh info` shows the address and password again. The rest of what Fluxxen needs to install and start
+  is in [scripts](scripts).
   If you have a `loras` folder from an older version, move that too.
-- **Options** go after the command, such as `run.bat --port 7861` or `./run.sh --port 7861`:
+- **Options** go after the command, such as `setup.bat start --port 7861` or `./setup.sh start --port 7861`:
 
 | Option | What it does |
 |---|---|
@@ -203,17 +209,22 @@ in the machine's log. The user name is `fluxxen`.
 This address isn't encrypted, so use a password you don't use anywhere else.
 
 **With Jupyter or SSH instead:** use a plain Ubuntu or Vast.ai base image, with the same disk size and CUDA version as
-above. Paste the contents of [vast-setup.sh](vast-setup.sh) into the template's on-start script. It installs Fluxxen in
-`/workspace/fluxxen` when the machine starts. Add `-p 7860:7860` to the template's Docker options. When the log says
-`Fluxxen is installed`, run this in the terminal and open the link it prints after `Open Fluxxen in your browser`:
+above. Paste the contents of [scripts/vast-onstart.sh](scripts/vast-onstart.sh) into the template's on-start script.
+It installs Fluxxen in `/workspace/fluxxen` when the machine starts, then starts it. Add `-p 7860:7860` to the
+template's Docker options, and `-e FLUXXEN_PASSWORD=your-password` to choose the password. Without one, a password is
+made up and kept in `/workspace/fluxxen/password.txt`. Open the link in `/workspace/logs/fluxxen_onstart.log` after
+`Open Fluxxen in your browser`, or run this in the terminal to see the address and login:
 
 ```
-cd /workspace/fluxxen && .venv/bin/python launch.py --listen --password your-password
+/workspace/fluxxen/setup.sh info
 ```
+
+To start it by hand instead (after stopping the running copy), run `cd /workspace/fluxxen && ./setup.sh start`. On a
+rented machine it always listens for outside connections, asks for the password and keeps models in `/workspace/models`.
 
 Like the one above, this address isn't encrypted. If no such link appears, click the machine's IP and ports button and
-use the address to the left of `-> 7860/tcp`, with `http://` in front. If port 7860 isn't listed, use `--share` in place
-of `--listen` and open the `.gradio.live` link. Shared pages can't download or delete models in the Models panel.
+use the address to the left of `-> 7860/tcp`, with `http://` in front. If port 7860 isn't listed, start it with
+`./setup.sh start --share` and open the `.gradio.live` link. Shared pages can't download or delete models in the Models panel.
 
 Download the images you want to keep before you destroy a machine. A stopped one still charges for storage.
 

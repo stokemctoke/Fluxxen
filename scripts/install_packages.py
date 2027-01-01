@@ -1,4 +1,4 @@
-"""Install the packages that suit this computer. Run by install.bat, install.sh and the Dockerfile.
+"""Install the packages that suit this computer. Run by setup.sh, setup.bat and scripts/Dockerfile.
 
 Uses only Python's standard library, because nothing else is installed yet.
 """
@@ -52,7 +52,7 @@ def packages():
 
 
 def main():
-    done = Path(sys.prefix) / ".installed"  # run.sh and run.bat look for this
+    done = Path(sys.prefix) / ".installed"  # setup.sh and setup.bat look for this
     done.unlink(missing_ok=True)
     backend = os.getenv("FLUXXEN_TORCH")  # set when building on a computer without the GPU
     gpu = find_gpu()
