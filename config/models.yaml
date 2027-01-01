@@ -14,14 +14,43 @@ memory:
 
 # On ZeroGPU every model is loaded at startup, so they must fit together: three Q6 models and the shared
 # parts are about 40 GB. Above about 45 GB, Hugging Face switches to a GPU size that costs twice the quota.
-zerogpu: {copy: Q6, low_vram: false}
+# So only these models are offered there. A Space can choose others with a FLUXXEN_MODELS variable, such as
+# flux1-schnell,flux2-klein-4b. FLUX.2 Klein needs its own text encoder: about 12 GB in all with Q6.
+zerogpu: {copy: Q6, low_vram: false, models: [flux1-schnell, flux1-dev, flux1-krea-dev]}
 
-# Text encoders and VAE. The same files as in the gated FLUX.1 repos, without the gate.
+# Text encoders and VAE, which every model of a family uses, and the diffusers classes that run them.
 shared:
-  flux1:
-    repo: ostris/Flex.1-alpha
-    revision: 5dd0b1bc2a9421b891abcf7c9218993f696dd550
+  flux1:  # the same files as in the gated FLUX.1 repos, without the gate
+    name: FLUX.1
+    pipeline: FluxPipeline
+    transformer: FluxTransformer2DModel
+    sources:
+      - {repo: ostris/Flex.1-alpha, revision: 5dd0b1bc2a9421b891abcf7c9218993f696dd550}
     size: 9943307934  # bytes
+  flux2-klein-4b:  # Klein 9B has a bigger text encoder, so it is another family
+    name: FLUX.2 Klein 4B
+    pipeline: Flux2KleinPipeline
+    transformer: Flux2Transformer2DModel
+    sources:
+      - {repo: black-forest-labs/FLUX.2-klein-4B, revision: e7b7dc27f91deacad38e78976d1f2b499d76a294}
+    size: 8229021460  # bytes
+  flux3-klein:
+    name: FLUX.3 Klein
+    pipeline: Flux3KleinPipeline  # ours, in engine/flux3.py
+    transformer: Flux3Transformer2DModel
+    # Its own repo needs an account and a token, but holds copies of these: Qwen's text encoder and the FLUX.2 VAE.
+    # `files` is what their names start with, and `last` is only there once the others are.
+    sources:
+      - repo: Qwen/Qwen3-VL-4B-Instruct
+        revision: ebb281ec70b05090aa6165b016eac8ec08e71b17
+        folder: text_encoder
+        files: [config, generation_config, model, tokenizer, vocab, merges, chat_template]
+        last: config.json
+      - repo: black-forest-labs/FLUX.2-klein-4B
+        revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+        files: [vae/]
+        last: vae/config.json
+    size: 9055405004  # bytes
 
 # Models whose LoRAs work here, by family. Used to list your own LoRAs and to explain a mismatch.
 lora_bases:
@@ -29,6 +58,13 @@ lora_bases:
     - black-forest-labs/FLUX.1-dev
     - black-forest-labs/FLUX.1-schnell
     - black-forest-labs/FLUX.1-Krea-dev
+  flux2-klein-4b:
+    - black-forest-labs/FLUX.2-klein-4B
+    - black-forest-labs/FLUX.2-klein-base-4B
+  flux3-klein:
+    - black-forest-labs/flux-3-image-klein
+    - black-forest-labs/flux-3-image-klein-base
+    - black-forest-labs/flux-3-image-klein-comfy
 
 # Writes the enhanced prompt. Any small instruct model that transformers can load should work.
 prompt_helper:
@@ -119,3 +155,51 @@ models:
       max_shift: 1.15
       base_image_seq_len: 256
       max_image_seq_len: 4096
+
+  flux2-klein-4b:
+    name: FLUX.2 Klein 4B
+    family: flux2-klein-4b
+    licence: Apache-2.0
+    repo: unsloth/FLUX.2-klein-4B-GGUF
+    files:
+      Q8: flux-2-klein-4b-Q8_0.gguf
+      Q6: flux-2-klein-4b-Q6_K.gguf
+      Q5: flux-2-klein-4b-Q5_K_S.gguf
+    sizes: {Q8: 4300644928, Q6: 3409125952, Q5: 3050512960}  # in bytes
+    revision: a09d5bb51ac4000ccd9643d10e9db3ed14200508
+    steps: {Speed: 2, Balanced: 4, Quality: 8}  # the model card uses 4
+    max_steps: 12
+    max_megapixels: 2.0
+    guidance: 1.0
+    guidance_range: null  # Klein ignores guidance
+    max_sequence_length: 512
+    seconds_per_step: 0.5  # a cautious guess until measured
+    scheduler:  # from its own repo
+      shift: 3.0
+      use_dynamic_shifting: true
+      base_shift: 0.5
+      max_shift: 1.15
+      base_image_seq_len: 256
+      max_image_seq_len: 4096
+
+  flux3-klein:
+    name: FLUX.3 Klein
+    family: flux3-klein
+    licence: FLUX Kommunity  # free for non-commercial use, with extra terms for selling images
+    repo: unsloth/flux-3-image-klein-GGUF
+    files:
+      Q8: flux-3-image-klein-Q8_0.gguf
+      Q6: flux-3-image-klein-Q6_K.gguf
+      Q5: flux-3-image-klein-UD-Q5_K_XL.gguf  # closer to the original than Q5_K_M, by its maker's tests
+    sizes: {Q8: 6092755872, Q6: 4799886240, Q5: 4479218592}  # in bytes
+    revision: 12ef13ce920d53f45fe805093910c899668b9e76
+    steps: {Speed: 8, Balanced: 16, Quality: 24}  # the model card uses 16
+    max_steps: 50
+    max_megapixels: 2.0
+    guidance: 1.0
+    guidance_range: null  # Klein ignores guidance
+    max_sequence_length: 4096  # long enough for a list of boxes
+    seconds_per_step: 0.7  # a cautious guess until measured
+    scheduler:  # the same for every image size
+      shift: 6.93
+      use_dynamic_shifting: false

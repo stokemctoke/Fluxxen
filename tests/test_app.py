@@ -39,6 +39,7 @@ REPOS = {
     "me/many": loras.Found("me/many", {f"many_{n:09}.safetensors": 3e8 for n in (500, 3000, 1000)}, "abc", "M4NY", ("black-forest-labs/FLUX.1-dev",)),
     "me/one": loras.Found("me/one", {"One.safetensors": 3e8, "one_000000900.safetensors": 3e8}, "def"),
     "me/other": loras.Found("me/other", {"x.safetensors": 3e8}, "123", "xyz", ("krea/Krea-2-Raw",)),
+    "me/klein": loras.Found("me/klein", {"klein.safetensors": 3e8}, "789", "", ("black-forest-labs/FLUX.2-klein-base-4B",)),
     "me/huge": loras.Found("me/huge", {"model.safetensors": 2e10}, "456"),
 }
 
@@ -300,7 +301,7 @@ def test_fixed_seed_is_used():
     assert [item["settings"]["seed"] for item in session.items()] == [42, 43]
 
 
-@pytest.mark.parametrize("model, asked, used", [("flux1-dev", 5, 5), ("flux1-dev", 99, 10), ("flux1-dev", None, 3.5), ("flux1-krea-dev", None, 4.5), ("flux1-schnell", 5, 0)])
+@pytest.mark.parametrize("model, asked, used", [("flux1-dev", 5, 5), ("flux1-dev", 99, 10), ("flux1-dev", None, 3.5), ("flux1-krea-dev", None, 4.5), ("flux1-schnell", 5, 0), ("flux2-klein-4b", 5, 1)])
 def test_guidance_suits_the_model(model, asked, used):
     session = create("a cat", model_key=model, guidance=asked)
     assert session.shown()["settings"]["guidance"] == used
@@ -313,6 +314,8 @@ def test_guidance_suits_the_model(model, asked, used):
         dict(model_key="flux1-krea-dev"),
         dict(model_key="flux1-dev", aspect=CUSTOM, width=640, height=960, quality=CUSTOM, custom_steps=33),
         dict(model_key="flux1-schnell"),
+        dict(model_key="flux2-klein-4b", quality="Speed"),
+        dict(model_key="flux3-klein", quality="Quality"),
         dict(model_key="flux1-dev", loras=[("me/many", "many_000000500.safetensors", 0.8), ("me/one", None, -1.5)]),
     ],
 )
@@ -775,6 +778,10 @@ def shelf(models_dir, monkeypatch):
     from threading import RLock
 
     monkeypatch.setattr(library, "free_space", lambda: 14e9)
+    monkeypatch.setattr(downloads, "files_in", lambda repo, revision, folder, wanted, last: [downloads.File(repo, last, revision, folder, 1)])
+    text_encoders = models_dir.path / "Shared" / "flux1" / "model_index.json"
+    text_encoders.parent.mkdir(parents=True)
+    text_encoders.touch()
     manager = SimpleNamespace(lock=RLock(), is_loaded=lambda key: key == DEFAULT_MODEL)
     return library.Library("Q8", manager, prompt_helper.PromptHelper())
 
@@ -801,13 +808,249 @@ def test_what_is_needed_cannot_be_deleted(shelf):
     shelf.download("flux1-schnell-Q8")
     finish_downloads(shelf)
     shared = shelf._last_file(library.ITEMS["shared-flux1"])
-    shared.path.parent.mkdir(parents=True)
-    shared.path.touch()
     for key in ("flux1-schnell-Q8", "shared-flux1"):
         assert not shelf.rows()[key].can_delete
         with pytest.raises(library.LibraryError):
             shelf.delete(key)
     assert shared.path.exists() and library.ITEMS["flux1-schnell-Q8"].file.path.exists()
+
+
+def test_another_family_brings_its_own_text_encoders(shelf, models_dir, monkeypatch):
+    klein, shared = "flux2-klein-4b-Q8", "shared-flux2-klein-4b"
+    monkeypatch.setattr(library, "free_space", lambda: 13e9)
+    with pytest.raises(library.LibraryError, match="needs 14 GB free"):  # 4.3 for the model, 8.2 for the rest
+        shelf.download(klein)
+    monkeypatch.setattr(library, "free_space", lambda: 14e9)
+    shelf.download(klein)
+    finish_downloads(shelf)
+    assert models_dir.fetched == ["model_index.json", "flux-2-klein-4b-Q8_0.gguf"]
+    assert not shelf.rows()[shared].can_delete and "FLUX.2 Klein 4B" in shelf.rows()[shared].text
+    shelf.delete(klein)
+    assert shelf.rows()[shared].can_delete  # nothing uses them now
+    shelf.delete(shared)
+    assert not shelf.rows()["shared-flux1"].can_delete
+
+
+def test_text_encoders_from_two_places_are_deleted_together(shelf, models_dir, monkeypatch):
+    monkeypatch.setattr(library, "free_space", lambda: 99e9)
+    shelf.download("flux3-klein-Q8")
+    finish_downloads(shelf)
+    folder = models_dir.path / "Shared" / "flux3-klein"
+    assert (folder / "text_encoder" / "config.json").is_file() and (folder / "vae" / "config.json").is_file()
+    shelf.delete("flux3-klein-Q8")
+    shelf.delete("shared-flux3-klein")
+    assert not [path for path in folder.rglob("*") if path.is_file() and ".cache" not in path.parts]
+
+
+def test_only_the_wanted_files_are_downloaded(monkeypatch):
+    asked = []
+    monkeypatch.setattr(downloads, "files_in", lambda repo, revision, folder, wanted, last: asked.append((folder, wanted, last)) or [])
+    library.shared_files("flux3-klein")
+    (text, wants_text, _), (rest, wants_rest, last) = asked
+    assert (text, rest, last) == ("Shared/flux3-klein/text_encoder", "Shared/flux3-klein", "vae/config.json")
+    assert wants_text("model-00001-of-00002.safetensors") and wants_text("tokenizer.json") and not wants_text("README.md")
+    assert wants_rest("vae/config.json") and not wants_rest("transformer/config.json")
+
+
+def test_flux3_makes_the_same_image_as_diffusers(tmp_path):
+    """Our pipeline against the modular one it replaces, with tiny random models."""
+    pytest.importorskip("torch")
+    pytest.importorskip("diffusers")
+    import gguf
+    import torch
+    from diffusers import AutoencoderKLFlux2, FlowMatchEulerDiscreteScheduler, Flux3Transformer2DModel, GGUFQuantizationConfig
+    from diffusers.modular_pipelines.flux3.modular_blocks_flux3_distilled import Flux3DistilledAutoBlocks
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast, Qwen3VLConfig, Qwen3VLForConditionalGeneration
+
+    from engine.models import pipeline_class
+
+    torch.manual_seed(0)
+    words = {word: number for number, word in enumerate(["<pad>", "<end>", "<unk>", "a", "cat", "user", "assistant"])}
+    text = Tokenizer(models.WordLevel(words, unk_token="<unk>"))
+    text.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=text, pad_token="<pad>", eos_token="<end>", unk_token="<unk>")
+    tokenizer.chat_template = "{% for m in messages %}{{ m['role'] }} {{ m['content'] }} {% endfor %}assistant"
+    size = dict(hidden_size=16, intermediate_size=16, num_heads=2, num_attention_heads=2)
+    encoder = Qwen3VLForConditionalGeneration(Qwen3VLConfig(
+        text_config=dict(
+            vocab_size=7, num_hidden_layers=36, num_key_value_heads=2, head_dim=8, **size,
+            rope_scaling={"rope_type": "default", "mrope_interleaved": True, "mrope_section": [2, 1, 1]},
+        ),
+        vision_config=dict(depth=1, out_hidden_size=16, deepstack_visual_indexes=[0], num_position_embeddings=16, **size),
+    )).eval()
+    vae = AutoencoderKLFlux2(block_out_channels=(8, 8, 8, 8), norm_num_groups=4, layers_per_block=1, latent_channels=32).eval()
+    transformer = Flux3Transformer2DModel(
+        num_layers=1, num_single_layers=1, attention_head_dim=32, num_attention_heads=2, joint_attention_dim=128,
+        axes_dims_rope=(8, 8, 8, 8), flow_map=True,
+    ).to(torch.bfloat16)
+
+    folder = tmp_path / "flux3"
+    encoder.save_pretrained(folder / "text_encoder")
+    tokenizer.save_pretrained(folder / "text_encoder")
+    vae.save_pretrained(folder / "vae")
+    ours = pipeline_class("flux3-klein").from_pretrained(folder, transformer=transformer, dtype=torch.bfloat16)
+    ours.scheduler = FlowMatchEulerDiscreteScheduler(**MODELS["flux3-klein"].scheduler)
+    steps = []
+    embeds, _ = ours.encode_prompt("a cat", max_sequence_length=4096)
+    draw = lambda: ours(
+        prompt_embeds=embeds, width=256, height=320, num_inference_steps=4, guidance_scale=1.0, max_sequence_length=4096,
+        generator=torch.Generator("cpu").manual_seed(7), callback_on_step_end=lambda pipe, step, time, values: steps.append(step),
+    ).images[0]
+    image = draw()
+
+    class Processor:  # stands in for the one that also reads images, which needs torchvision
+        def __init__(self):
+            self.tokenizer, self.apply_chat_template = tokenizer, tokenizer.apply_chat_template
+
+    blocks = Flux3DistilledAutoBlocks()
+    blocks.sub_blocks.pop("prompt_upsampler")
+    theirs = blocks.init_pipeline()
+    theirs.update_components(
+        text_encoder=ours.text_encoder, tokenizer=Processor(), vae=ours.vae, transformer=transformer,
+    )
+    expected = theirs(
+        prompt="a cat", width=256, height=320, num_inference_steps=4, generator=torch.Generator("cpu").manual_seed(7), output="images",
+    )[0]
+    assert steps == [0, 1, 2, 3] and image.size == (256, 320)
+    assert image.tobytes() == expected.tobytes()
+    assert theirs.scheduler.config.shift == ours.scheduler.config.shift
+
+    # The app loads compressed GGUF files, whose weights are bytes. BF16 is a GGUF type that loses nothing, so the
+    # image must not change.
+    writer = gguf.GGUFWriter(tmp_path / "tiny.gguf", "flux")
+    for name, weight in transformer.state_dict().items():
+        writer.add_tensor(name, gguf.quantize(weight.float().numpy(), gguf.GGMLQuantizationType.BF16), raw_dtype=gguf.GGMLQuantizationType.BF16)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    transformer.save_config(tmp_path / "config")
+    ours.register_modules(transformer=Flux3Transformer2DModel.from_single_file(
+        tmp_path / "tiny.gguf", config=str(tmp_path / "config"), dtype=torch.bfloat16,
+        quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+    ))
+    assert ours.transformer.dtype == torch.uint8
+    assert draw().tobytes() == expected.tobytes()
+
+
+def test_models_that_are_not_offered_are_not_listed(models_dir):
+    rows = library.Library("Q6", models=["flux1-schnell"]).rows()
+    assert {key for key, row in rows.items() if row.visible} == {"flux1-schnell-Q6", "shared-flux1", "helper"}
+
+
+def test_the_models_to_offer_can_be_chosen(monkeypatch):
+    monkeypatch.delenv("FLUXXEN_MODELS", raising=False)
+    assert runtime.models_to_offer() == list(MODELS)
+    monkeypatch.setattr(runtime, "ON_ZEROGPU", True)
+    assert runtime.models_to_offer() == ["flux1-schnell", "flux1-dev", "flux1-krea-dev"]
+    monkeypatch.setenv("FLUXXEN_MODELS", "flux2-klein-4b, flux1-schnell")
+    assert runtime.models_to_offer() == ["flux1-schnell", "flux2-klein-4b"]
+    monkeypatch.setenv("FLUXXEN_MODELS", "flux9")
+    with pytest.raises(SystemExit, match="flux9"):
+        runtime.models_to_offer()
+
+
+def test_a_lora_for_another_family_gets_a_warning():
+    hint = lambda source, model: app.look_up_lora(source, None, model)[1]
+    assert "may not fit" in hint("me/klein", "flux1-dev") and "may not fit" in hint("me/many", "flux2-klein-4b")
+    assert "may not fit" not in hint("me/klein", "flux2-klein-4b") + hint("me/many", "flux1-schnell")
+
+
+def test_setup_names_the_model_in_full():
+    names = [app.setup_label(key, "Square 1:1", "Speed", 1)["label"].split(" · ")[1] for key in MODELS]
+    assert names == ["Schnell", "Dev", "Krea", "FLUX.2 Klein 4B", "FLUX.3 Klein"]
+
+
+class FakePipe:
+    def __init__(self, transformer, results):
+        self.transformer, self.results = transformer, results
+
+    def register_modules(self, transformer):
+        self.transformer = transformer
+
+    def encode_prompt(self, prompt, max_sequence_length):
+        return self.results
+
+
+@pytest.fixture
+def fake_manager(monkeypatch):
+    """A manager that loads nothing real. `log` says what it would have downloaded and loaded."""
+    from engine.pipeline_manager import PipelineManager
+
+    log = []
+
+    class Manager(PipelineManager):
+        def _download_together(self, keys):
+            log.append(("get", *keys))
+
+        def _download(self, key):
+            return key
+
+        def _load_transformer(self, key, path):
+            log.append(("load", key))
+            return SimpleNamespace(key=key, to=lambda device: None)
+
+        def _load_pipeline(self, family, transformer):
+            log.append(("text encoders", family))
+            return FakePipe(transformer, ("embeds", "pooled", "ids") if family == "flux1" else ("embeds", "ids"))
+
+        def _free_memory(self):
+            pass
+
+        def _scheduler(self, key):
+            return key
+
+    return Manager, log
+
+
+def test_switching_family_replaces_the_text_encoders(fake_manager):
+    Manager, log = fake_manager
+    manager = Manager()
+    manager.load("flux1-schnell")
+    manager.ensure("flux1-dev")
+    assert ("text encoders", "flux1") in log and len(log) == 4
+    log.clear()
+    pipe = manager.ensure("flux2-klein-4b")
+    assert log == [("get", "flux2-klein-4b"), ("load", "flux2-klein-4b"), ("text encoders", "flux2-klein-4b")]
+    assert list(manager.pipes) == ["flux2-klein-4b"] and list(manager.transformers) == ["flux2-klein-4b"]
+    assert pipe.transformer.key == pipe.scheduler == "flux2-klein-4b"
+
+
+def test_a_failed_switch_can_be_tried_again(fake_manager, monkeypatch):
+    Manager, log = fake_manager
+    manager = Manager()
+    manager.load("flux1-schnell")
+    working = Manager._load_pipeline
+    monkeypatch.setattr(Manager, "_load_pipeline", lambda *args: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        manager.ensure("flux2-klein-4b")
+    assert not manager.is_loaded("flux2-klein-4b")
+    monkeypatch.setattr(Manager, "_load_pipeline", working)
+    assert manager.ensure("flux2-klein-4b").transformer.key == "flux2-klein-4b"
+    assert manager.ensure("flux1-dev").transformer.key == "flux1-dev"
+
+
+def test_zerogpu_keeps_every_family_loaded(fake_manager):
+    Manager, log = fake_manager
+    manager = Manager(keep_all=True, models=["flux1-schnell", "flux2-klein-4b"])
+    manager.load("flux1-schnell")
+    log.clear()
+    for key in ("flux2-klein-4b", "flux1-schnell"):
+        assert manager.ensure(key).transformer.key == key
+    assert not log
+    with pytest.raises(ValueError):
+        manager.ensure("flux1-dev")
+
+
+def test_each_family_reads_the_prompt_its_own_way(fake_manager):
+    pytest.importorskip("torch")
+    Manager, _ = fake_manager
+    manager = Manager(keep_all=True, models=["flux1-schnell", "flux2-klein-4b"])
+    manager.load("flux1-schnell")
+    assert manager.encode("a cat", 256) == {"prompt_embeds": "embeds", "pooled_prompt_embeds": "pooled"}
+    manager.ensure("flux2-klein-4b")
+    assert manager.encode("a cat", 256) == {"prompt_embeds": "embeds"}
 
 
 def test_nothing_is_deleted_while_the_gpu_is_busy(shelf):
